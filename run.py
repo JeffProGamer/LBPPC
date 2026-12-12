@@ -30,7 +30,12 @@ import lbp3_compat  # noqa: E402  (LittleBigPlanet 3 PC's LBP3_* names)
 
 # title ID: the version LBPPC's patches are made for. The EU 1.28 (CUSA00063) has the US 1.28's very eboot.bin.
 SUPPORTED = {'CUSA00473': '01.28', 'CUSA00063': '01.28'}
-MSYS2_BIN = Path(r'C:\msys64\clang64\bin')  # development builds: SDL3 and the other CLANG64 DLLs
+# Development builds: SDL3 and the other CLANG64 DLLs. MSYS2_ROOT (as msys2-env.sh) or the first of C:\msys64 and
+# D:\msys64 that has them.
+MSYS2_BIN = next((root / 'clang64' / 'bin' for root in
+                  ([Path(os.environ['MSYS2_ROOT'])] if os.environ.get('MSYS2_ROOT') else []) +
+                  [Path(r'C:\msys64'), Path(r'D:\msys64')]
+                  if (root / 'clang64' / 'bin' / 'SDL3.dll').is_file()), Path(r'C:\msys64\clang64\bin'))
 RESTART_EXIT_CODE = 75  # the in-game menu's Apply and restart (probe.c runtime_restart)
 # Test switches for beta testers, who have no terminal: beta.env beside lbppc.ini, one NAME=value a line (# starts a
 # comment, an empty value means the default). Only LBPPC_ and BB_ names are taken; they win over the launcher's.
