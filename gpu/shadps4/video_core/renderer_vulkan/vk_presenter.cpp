@@ -703,6 +703,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         pp_settings.sun_scatter = sun.scatter;
         pp_settings.sun_softness = sun.softness;
         pp_settings.sun_samples = sun.samples;
+        pp_settings.sun_tint_r = sun.tint_r;
+        pp_settings.sun_tint_g = sun.tint_g;
+        pp_settings.sun_tint_b = sun.tint_b;
     }
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
 

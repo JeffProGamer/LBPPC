@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
@@ -71,6 +72,8 @@ bool SetKey(const std::string& key, const std::string& value) {
         v.sun_intensity = Clampf(value, 0.0f, 2.0f, 0.55f);
     } else if (key == "sun_scatter") {
         v.sun_scatter = Clampf(value, 0.0f, 1.0f, 0.35f);
+    } else if (key == "sun_follow_level") {
+        v.sun_follow_level = i != 0;
     } else if (key == "sun_shadow_softness") {
         v.sun_shadow_softness = Clampf(value, 0.0f, 1.0f, 0.5f);
     } else {
@@ -85,10 +88,10 @@ void SaveKeys(FILE* file) {
     for (char& c : quality) c = char(std::tolower(static_cast<unsigned char>(c)));
     std::fprintf(file,
                  "reimagined_badge=%d\nreimagined_badge_stay=%d\nsun_raycast=%d\nsun_quality=%s\nsun_pitch=%.1f\n"
-                 "sun_yaw=%.1f\nsun_intensity=%.2f\nsun_scatter=%.2f\nsun_shadow_softness=%.2f\n",
+                 "sun_yaw=%.1f\nsun_intensity=%.2f\nsun_scatter=%.2f\nsun_shadow_softness=%.2f\nsun_follow_level=%d\n",
                  int(v.badge.load()), int(v.badge_stay.load()), int(v.sun_raycast.load()), quality.c_str(),
                  v.sun_pitch.load(), v.sun_yaw.load(), v.sun_intensity.load(), v.sun_scatter.load(),
-                 v.sun_shadow_softness.load());
+                 v.sun_shadow_softness.load(), int(v.sun_follow_level.load()));
 }
 
 [[maybe_unused]] const bool keys_registered = (BbSettings::RegisterKeys(&SetKey, &SaveKeys), true);
@@ -689,10 +692,33 @@ void DrawBadge(float dt, float k) {
     TransformVertices(draw, first, anchor, s, s, 0.0f);
 }
 
+// Whether the player is in a level (playing, creating, playtesting, their moon): the sun raycast is for levels only,
+// never the Pod, menus, films or loading screens. The place is read 4 times a second (runtime_lbp3_place).
+bool InLevel() {
+    static std::mutex mutex;
+    static std::chrono::steady_clock::time_point next{};
+    static bool level = false;
+    std::scoped_lock lock{mutex};
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next) {
+        next = now + std::chrono::milliseconds(250);
+        char details[128] = "", state[128] = "";
+        if (Lbp3Runtime::Place(details, sizeof(details), state, sizeof(state)) && details[0]) {
+            level = false;
+            for (const char* prefix : {"Playing", "Creating", "Playtesting", "On their"}) {
+                if (!std::strncmp(details, prefix, std::strlen(prefix))) level = true;
+            }
+        } else {
+            level = true; // no place known (not LBP3 1.28): the menu's switch alone decides
+        }
+    }
+    return level;
+}
+
 SunPass CurrentSun() {
     const Values& v = Get();
     SunPass sun;
-    if (!v.sun_raycast) return sun;
+    if (!v.sun_raycast || !InLevel()) return sun;
     // Pitch 90 puts the sun straight up (above the top edge); yaw swings it left / right. A low sun sits near the
     // horizon in the middle of the picture, as the game's side-on camera sees it.
     const float pitch = std::clamp(v.sun_pitch.load(), 0.0f, 90.0f) * Pi / 180.0f;
@@ -703,6 +729,46 @@ SunPass CurrentSun() {
     sun.scatter = std::clamp(v.sun_scatter.load(), 0.0f, 1.0f);
     sun.softness = std::clamp(v.sun_shadow_softness.load(), 0.0f, 1.0f);
     sun.samples = unsigned(SunSamples[std::clamp(v.sun_quality.load(), 0, SunQualityCount - 1)]);
+    if (!v.sun_follow_level) return sun;
+    Lbp3Environment env{};
+    if (!Lbp3Runtime::Environment(&env)) return sun;
+    { // the level's values in the log when they change (once a second at most): what a Global Lighting Switch moves
+        static float last[10];
+        static auto last_log = std::chrono::steady_clock::time_point{};
+        const float now_values[10] = {env.lighting, env.colour_correction, env.fog, env.fog_tint, env.darkness,
+                                      env.sun_position[0], env.sun_position[1], env.sun_position[2], env.sun_multiplier,
+                                      float(env.has_sun * 2 + env.has_global)};
+        const auto now = std::chrono::steady_clock::now();
+        if (std::memcmp(last, now_values, sizeof(last)) && now - last_log > std::chrono::seconds(1)) {
+            std::memcpy(last, now_values, sizeof(last));
+            last_log = now;
+            std::printf("Reimagined: level light: global lighting %.3f, colour %.3f, fog %.3f, fog tint %.3f, darkness "
+                        "%.3f; sun (%.1f %.1f %.1f) x%.2f%s\n",
+                        env.lighting, env.colour_correction, env.fog, env.fog_tint, env.darkness, env.sun_position[0],
+                        env.sun_position[1], env.sun_position[2], env.sun_multiplier, env.has_sun ? "" : " (no sun found)");
+            std::fflush(stdout);
+        }
+    }
+    if (env.has_sun) {
+        // A distant sun seen from LBP's side-on camera: its direction's x is left / right, y up / down.
+        const float x = env.sun_position[0], y = env.sun_position[1], z = env.sun_position[2];
+        const float len = std::sqrt(x * x + y * y + z * z);
+        if (len > 1e-3f) {
+            sun.dir_x = 0.5f + (x / len) * 0.75f;
+            sun.dir_y = 0.55f - (y / len) * 0.85f;
+        }
+        const float peak = std::max({env.sun_color[0], env.sun_color[1], env.sun_color[2], 1e-3f});
+        sun.tint_r = env.sun_color[0] / peak;
+        sun.tint_g = env.sun_color[1] / peak;
+        sun.tint_b = env.sun_color[2] / peak;
+        sun.intensity *= std::clamp(env.sun_multiplier / 1.2f, 0.5f, 1.6f);
+    }
+    if (env.has_global) {
+        // The level's live Global Lighting (1 / 0 / 0 when nothing changed it; a Global Lighting Switch blends these):
+        // its lighting scales the rays (0 turns them off), darkness fades them, fog thickens the haze.
+        sun.intensity *= std::clamp(env.lighting, 0.0f, 2.0f) * (1.0f - 0.85f * std::clamp(env.darkness, 0.0f, 1.0f));
+        sun.scatter = std::clamp(sun.scatter + 0.6f * std::clamp(env.fog, 0.0f, 1.0f), 0.0f, 1.0f);
+    }
     return sun;
 }
 

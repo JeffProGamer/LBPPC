@@ -866,8 +866,8 @@ void SunRaycastRows() {
     auto& r = Reimagined::Get();
     PageSection("Sun raycast (Reimagined)");
     Checkbox("Sun raycast", r.sun_raycast);
-    Hint("Light shafts from a sun you place, scattered through haze, and soft shadows cast away from it. "
-         "Drawn over the finished frame: no cost to the level or its thermometer.");
+    Hint("Light shafts from the sun, scattered through haze, and soft shadows cast away from it, in levels (not the "
+         "Pod). Drawn over the finished frame: no cost to the level or its thermometer.");
     ImGui::BeginDisabled(!r.sun_raycast);
     int quality = std::clamp(r.sun_quality.load(), 0, Reimagined::SunQualityCount - 1);
     bool changed = false;
@@ -879,6 +879,9 @@ void SunRaycastRows() {
     }
     Store(r.sun_quality, quality, changed);
     Hint("Rays per pixel: Low 16, Medium 32, High 64. Lower it if the frame rate drops.");
+    Checkbox("Follow the level's sun", r.sun_follow_level);
+    Hint("On: the rays come from the level's own sun, in its colour, and follow its Global Lighting, so a Global "
+         "Lighting Switch wired to your logic changes them. Off: the sun below is yours.");
     Slider("Sun pitch##sun", r.sun_pitch, 0.0f, 90.0f);
     Hint("How high the sun stands, in degrees (90: straight overhead).");
     Slider("Sun yaw##sun", r.sun_yaw, -90.0f, 90.0f);

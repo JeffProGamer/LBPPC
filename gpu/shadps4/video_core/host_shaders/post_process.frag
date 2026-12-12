@@ -19,6 +19,8 @@ layout (push_constant) uniform settings {
     float sun_scatter;   // haze the shafts scatter in
     float sun_softness;  // shadow softness
     uint sun_samples;    // ray-march steps: 16 / 32 / 64
+    // the light's colour: the level's SunColor when the pass follows the level (floats: a vec4 would align to 48)
+    float sun_tint_r, sun_tint_g, sun_tint_b, sun_pad;
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -58,7 +60,7 @@ float ign(vec2 pixel) {
 // around it, and soft shadows cast away from it by the darker shapes between a pixel and the sun. Screen space only:
 // it reads the finished frame, never the game's memory.
 vec3 sun_raycast(vec3 base) {
-    const vec3 sun_color = vec3(1.0, 0.86, 0.62);
+    vec3 sun_color = vec3(pp.sun_tint_r, pp.sun_tint_g, pp.sun_tint_b);
     vec2 size = vec2(textureSize(texSampler, 0));
     float jitter = ign(gl_FragCoord.xy);
     vec2 to_sun = pp.sun_pos - uv;

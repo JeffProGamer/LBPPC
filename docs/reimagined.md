@@ -26,8 +26,19 @@ under the same licences.
   **v1.30 REIMAGINED**, see-through (55 %), so the game shows through it (**Keep badge on screen**, on by default);
   turned off, the whole badge pops away after about 7.5 seconds.
 - **Insert > Game > LBP3 Reimagined**: Version badge (on/off), Keep badge on screen, Replay badge.
-- The launcher shows the same badge over its banner, has the switch on **Extras > Menus and trophies** and a
-  **Replay badge** button (`launcher/reimagined_badge.py`, rendered with PIL from the same fonts).
+- The launcher shows the same badge over its banner with the same timeline and springs (its resting words at 70 %, the
+  banner being darker), has the switch on **Extras > Menus and trophies** and a **Replay badge** button
+  (`launcher/reimagined_badge.py`, rendered with PIL from the same fonts).
+
+## The animated Insert menu
+
+`gpu/shim/bbport_overlay.cpp` (`AnimateMenu`). When the Insert menu opens, the whole sheet pops open from its centre
+(a back-out ease: a little small, past full size, settled in about 0.4 s). Each time a page shows, its rows cascade
+in from top to bottom, each sliding in from the right with a small overshoot. Only the drawn picture moves (the draw
+lists, after ImGui has laid the menu out): every switch, stepper and button keeps its real place, so the mouse and the
+controller work as before, also mid-animation.
+
+LBP3's own menus (the Pod, the Popit, the pause menu) are drawn by the game and are not changed.
 
 ### Fonts
 

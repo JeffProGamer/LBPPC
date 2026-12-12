@@ -126,6 +126,18 @@ typedef struct Lbp3PadPlayer {
     uint8_t light[3];
     char name[128];      /* the controller's name, empty without one */
 } Lbp3PadPlayer;
+/* LBP3 Reimagined: the loaded level's lighting, read from the game's memory (runtime_lbp3_environment). Offsets from the
+ * game's own reflection tables (1.28): the level settings' SunColor +0x0, AmbientColor +0x40, SunPosition +0x50,
+ * SunMultiplier +0x60, FogNear +0x64, FogFar +0x68, Exposure +0x6c, SunPositionScale +0x70; PWorld's live Global
+ * Lighting (what a Global Lighting Switch blends): LightingFactor +0x570, ColorCorrectionFactor +0x574,
+ * FogFactor +0x578, FogTintFactor +0x57c, DarknessFactor +0x580. */
+typedef struct Lbp3Environment {
+    float sun_color[4], sun_position[4];
+    float sun_multiplier, sun_position_scale, exposure, fog_near, fog_far;
+    int has_sun;      /* the level settings were found: the sun fields are the level's */
+    float lighting, colour_correction, fog, fog_tint, darkness;
+    int has_global;   /* PWorld was readable: the Global Lighting fields are live */
+} Lbp3Environment;
 typedef struct Lbp3RuntimeServices {
     int (*trophy_count)(char *title, uint64_t title_size);  /* src/runtime_trophies.c (trophy_info.h) */
     int (*trophy_get)(int index, RuntimeTrophy *out);
@@ -134,6 +146,8 @@ typedef struct Lbp3RuntimeServices {
     /* LBP3 Reimagined: where the player is (runtime_lbp3_place: "In the Pod", "Playing ...", "Loading", ...);
      * the version badge waits until the player is in the game. Any thread. */
     void (*place)(char *details, size_t details_size, char *state, size_t state_size);
+    /* LBP3 Reimagined: the loaded level's sun and live Global Lighting; 0 when no level is loaded. Any thread. */
+    int (*environment)(Lbp3Environment *out);
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */

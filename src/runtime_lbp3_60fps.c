@@ -12617,6 +12617,92 @@ int runtime_lbp3_report_context(char *out, size_t size) {
                       fc.on, fc.pos[0], fc.pos[1], fc.pos[2], fc.yaw, fc.pitch);
     return n;
 }
+
+/* ---- LBP3 Reimagined: the loaded level's lighting for the sun raycast (gpu/shim/lbp3_reimagined.cpp) ----
+ * The level settings (SunColor .. SunPositionScale, offsets in gpu/lbp3gpu.h, from the game's reflection tables) are a
+ * part of the level's world thing. Which part slot, and where in it, is found once per level by checking that every
+ * field holds a sane value, then read every call. PWorld's live Global Lighting (+0x570..+0x580) is what a Global
+ * Lighting Switch blends, so creators' logic reaches the rays. Any thread: every pointer is checked. */
+static int env_sane(uint64_t a) {
+    if (!mem_readable(a, 0x80)) return 0;
+    const volatile float *f = (const volatile float *)(uintptr_t)a;
+    for (int i = 0; i < 4; ++i) if (!(f[i] >= 0.0f && f[i] <= 16.0f)) return 0;             /* SunColor */
+    if (f[0] + f[1] + f[2] < 0.05f) return 0;                                                /* not black */
+    for (int i = 20; i < 23; ++i) if (!(f[i] > -1e7f && f[i] < 1e7f)) return 0;              /* SunPosition */
+    if (fabsf(f[20]) + fabsf(f[21]) + fabsf(f[22]) < 1e-3f) return 0;
+    const float mult = f[24], fog_near = f[25], fog_far = f[26], exposure = f[27], scale = f[28];
+    /* a sun far away (the Pod's: x310309) and real fog distances (50000..70000) */
+    return mult > 0.0f && mult < 50.0f && fog_near >= 0.0f && fog_far > fog_near + 1.0f && fog_far > 100.0f &&
+           fog_far < 1e8f && exposure > 0.01f && exposure < 50.0f && scale > 100.0f && scale < 1e9f;
+}
+int runtime_lbp3_environment(struct Lbp3Environment *out) {
+    memset(out, 0, sizeof(*out));
+    if (!place_g) return 0;
+    const uintptr_t game_at = (uintptr_t)(place_g + D_GAME);
+    const uint64_t game = mem_readable((uint64_t)game_at, 8) ? RD64(game_at) : 0;
+    if (!game || !mem_readable(game + 0x70, 8)) return 0;
+    const uint64_t level = RD64(game + 0x70);
+    if (!level || !mem_readable(level + 0x40, 0x30) || (RD8(level + 0x45) & 0xfe) != 4) return 0;
+    const uint64_t thing = RD64(level + 0x68);
+    if (!thing || !mem_readable(thing, 0x200)) return 0;
+    /* live Global Lighting */
+    const uint64_t world = world_of(game);
+    if (world && mem_readable(world + 0x570, 0x14)) {
+        out->lighting = *(volatile float *)(uintptr_t)(world + 0x570);
+        out->colour_correction = *(volatile float *)(uintptr_t)(world + 0x574);
+        out->fog = *(volatile float *)(uintptr_t)(world + 0x578);
+        out->fog_tint = *(volatile float *)(uintptr_t)(world + 0x57c);
+        out->darkness = *(volatile float *)(uintptr_t)(world + 0x580);
+        out->has_global = 1;
+    }
+    /* the level settings: cached per level, searched again (at most once a second) when they stop looking right */
+    static uint64_t cached_level, cached_at;
+    static time_t last_search;
+    static int logged_missing;
+    if (cached_level != level || !env_sane(cached_at)) {
+        cached_at = 0;
+        const time_t now = time(NULL);
+        if (cached_level == level && now == last_search) return 1;
+        last_search = now;
+        cached_level = level;
+        uint64_t candidates[96];
+        int count = 0;
+        const uint64_t table = RD64(thing + 0x50);
+        for (int p = 0; p < 64 && table && mem_readable(table, 64 * 8); ++p)
+            if (RD64(table + 8 * p)) candidates[count++] = RD64(table + 8 * p);
+        for (int s = 0; s < 0x200 && count < 96; s += 8) { /* inline parts: pointers held in the thing itself */
+            const uint64_t v = RD64(thing + s);
+            if (v > 0x10000 && !(v & 7)) candidates[count++] = v;
+        }
+        int found_part = -1, found_off = -1;
+        for (int c = 0; c < count && !cached_at; ++c)
+            for (int off = 0; off <= 0x300 && !cached_at; off += 0x10)
+                if (env_sane(candidates[c] + off)) { cached_at = candidates[c] + off; found_part = c; found_off = off; }
+        if (cached_at) {
+            const volatile float *f = (const volatile float *)(uintptr_t)cached_at;
+            printf("Reimagined: level lighting found (candidate %d +0x%x): sun position (%.1f %.1f %.1f) x%.1f, colour "
+                   "(%.2f %.2f %.2f), multiplier %.2f, exposure %.2f, fog %.0f..%.0f\n", found_part, found_off,
+                   f[20], f[21], f[22], f[28], f[0], f[1], f[2], f[24], f[27], f[25], f[26]);
+            logged_missing = 0;
+        } else if (!logged_missing) {
+            logged_missing = 1;
+            printf("Reimagined: level lighting not found in this level's world (%d candidates); the sun raycast uses "
+                   "its own sun\n", count);
+        }
+        fflush(stdout);
+    }
+    if (cached_at) {
+        const volatile float *f = (const volatile float *)(uintptr_t)cached_at;
+        for (int i = 0; i < 4; ++i) { out->sun_color[i] = f[i]; out->sun_position[i] = f[20 + i]; }
+        out->sun_multiplier = f[24];
+        out->fog_near = f[25];
+        out->fog_far = f[26];
+        out->exposure = f[27];
+        out->sun_position_scale = f[28];
+        out->has_sun = 1;
+    }
+    return 1;
+}
 #else /* !_WIN32: lbppc (merge step S1) */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     (void)image; (void)size;
@@ -12628,6 +12714,10 @@ void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t 
 }
 int runtime_lbp3_report_context(char *out, size_t size) {
     if (out && size) out[0] = 0;
+    return 0;
+}
+int runtime_lbp3_environment(struct Lbp3Environment *out) {
+    (void)out;
     return 0;
 }
 #endif

@@ -29,6 +29,11 @@ inline bool Place(char* details, size_t details_size, char* state, size_t state_
     s->place(details, details_size, state, state_size);
     return true;
 }
+/// LBP3 Reimagined: the loaded level's sun and live Global Lighting; false without a runtime or a level.
+inline bool Environment(Lbp3Environment* out) {
+    const auto* s = Services();
+    return s && s->environment && s->environment(out) != 0;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

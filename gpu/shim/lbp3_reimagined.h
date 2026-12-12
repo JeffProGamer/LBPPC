@@ -4,7 +4,7 @@
 // the game, its files and the network/protocol version (1.28, which Refresh and shadNet expect) stay as they are.
 //
 // lbppc.ini keys (BbSettings::RegisterKeys): reimagined_badge, reimagined_badge_stay, sun_raycast,
-// sun_quality, sun_pitch, sun_yaw, sun_intensity, sun_scatter, sun_shadow_softness.
+// sun_quality, sun_pitch, sun_yaw, sun_intensity, sun_scatter, sun_shadow_softness, sun_follow_level.
 #pragma once
 
 #include <atomic>
@@ -34,6 +34,8 @@ struct Values {
     std::atomic<float> sun_intensity{0.55f};
     std::atomic<float> sun_scatter{0.35f};  ///< fog / haze the light scatters in
     std::atomic<float> sun_shadow_softness{0.5f};
+    /// Follow the loaded level: its sun's direction and colour, and its Global Lighting (Global Lighting Switch).
+    std::atomic<bool> sun_follow_level{true};
 };
 Values& Get();
 
@@ -59,7 +61,10 @@ struct SunPass {
     float scatter = 0.0f;
     float softness = 0.0f;
     unsigned samples = 0;
+    float tint_r = 1.0f, tint_g = 0.86f, tint_b = 0.62f; ///< the light's colour (the level's SunColor when followed)
 };
+/// The pass's values: the menu's, or (sun_follow_level, a level loaded) the level's own sun direction and colour, its
+/// strength and haze following the level's live Global Lighting (what a Global Lighting Switch changes).
 SunPass CurrentSun();
 
 } // namespace Reimagined

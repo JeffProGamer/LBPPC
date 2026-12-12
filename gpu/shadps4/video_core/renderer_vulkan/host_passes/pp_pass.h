@@ -25,8 +25,9 @@ public:
         float sun_scatter = 0.0f;
         float sun_softness = 0.0f;
         u32 sun_samples = 0;
+        float sun_tint_r = 1.0f, sun_tint_g = 0.86f, sun_tint_b = 0.62f, sun_pad = 0.0f;
     };
-    static_assert(sizeof(Settings) == 40, "post_process.frag push constants");
+    static_assert(sizeof(Settings) == 56, "post_process.frag push constants");
 
     void Create(vk::Device device, vk::Format surface_format);
 

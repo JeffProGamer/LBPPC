@@ -114,6 +114,9 @@ void *runtime_hook_memory(size_t bytes);
 int runtime_lbp3_hook_memory_test(unsigned char *image);
 /* Where the player is, for the Discord status (runtime_lbp3_60fps.c; safe from any thread). */
 void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t state_size);
+struct Lbp3Environment;
+/* LBP3 Reimagined: the loaded level's sun and live Global Lighting (gpu/lbp3gpu.h); 0 when no level is loaded. */
+int runtime_lbp3_environment(struct Lbp3Environment *out);
 /* LittleBigPlanet 3 PC's Discord status from the game (runtime_discord.c, merge X2). */
 void runtime_discord_start(void);
 int runtime_lbp3_report_context(char *out, size_t size);
