@@ -131,6 +131,9 @@ typedef struct Lbp3RuntimeServices {
     int (*trophy_get)(int index, RuntimeTrophy *out);
     int (*pad_player)(int player, Lbp3PadPlayer *out);     /* player 0..3; returns the local player count */
     const char *(*user_dir)(void);                         /* runtime_file_user_dir */
+    /* LBP3 Reimagined: where the player is (runtime_lbp3_place: "In the Pod", "Playing ...", "Loading", ...);
+     * the version badge waits until the player is in the game. Any thread. */
+    void (*place)(char *details, size_t details_size, char *state, size_t state_size);
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */

@@ -22,6 +22,13 @@ inline int PadPlayer(int player, Lbp3PadPlayer* out) {
     const auto* s = Services();
     return s && s->pad_player ? s->pad_player(player, out) : 0;
 }
+/// LBP3 Reimagined: the place text ("In the Pod", "Playing ...", "Loading", ...); false without a runtime.
+inline bool Place(char* details, size_t details_size, char* state, size_t state_size) {
+    const auto* s = Services();
+    if (!s || !s->place) return false;
+    s->place(details, details_size, state, state_size);
+    return true;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

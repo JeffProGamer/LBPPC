@@ -110,7 +110,7 @@ IN_GAME_ONLY = {
     'async_shaders': 'a compiler switch from before 0.2.0; the Debug page has Background shader builds',
     'dlss_model': 'a DLSS detail (Insert > Display)',
     # LBP3 Reimagined (gpu/shim/lbp3_reimagined.cpp): set live while looking at the picture.
-    'reimagined_badge_pinned': 'a detail of the version badge (Insert > Game)',
+    'reimagined_badge_stay': 'a detail of the version badge (Insert > Game)',
     'sun_raycast': 'tuned live against the picture (Insert > Display > Sun raycast)', 'sun_quality': 'as sun_raycast',
     'sun_pitch': 'as sun_raycast', 'sun_yaw': 'as sun_raycast', 'sun_intensity': 'as sun_raycast',
     'sun_scatter': 'as sun_raycast', 'sun_shadow_softness': 'as sun_raycast',

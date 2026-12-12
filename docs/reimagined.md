@@ -11,11 +11,20 @@ under the same licences.
 
 `gpu/shim/lbp3_reimagined.cpp`, drawn by the in-game overlay (Dear ImGui) at the top left.
 
-- A stitched cardboard cut-out: chunky ink outline, hard drop shadow, cardboard fibres, dashed stitches.
-- A round Popit pod medallion with Sackboy (`Popit.TTF`, glyph `A` / 0x41).
-- `v1.28` squashes away and `v1.30` springs in, then a red **REIMAGINED** sticker slaps down. Every move is a damped
-  spring (`x'' = -k(x - target) - c x'`, stepped at a fixed 240 Hz so it wobbles the same at any frame rate).
-- After about 7.5 seconds it pops away, or with **Keep badge on screen** shrinks to a small chip.
+- It waits until you are in the game: the Pod, a level, Create (the place the runtime reads for Discord,
+  `runtime_lbp3_place`). Never over the boot logos, the intro film or a loading screen, and it hides again while a
+  level loads or a film plays.
+- A stitched cardboard cut-out: chunky ink outline, hard drop shadow, cardboard fibres, dashed stitches, a round
+  Popit pod medallion with Sackboy (`Popit.TTF`, glyph `A` / 0x41).
+- The intro (about 3.5 s): the card drops in from above and swings like a hanging tag, lands with a squash and a
+  puff of cardboard dust; the medallion pops in spinning; an ink scribble crosses out `v1.28`, which squashes away;
+  `v1.30` springs in with sparkles and score bubbles; a red stitched sticker is slapped on and **REIMAGINED** is
+  stamped onto it one letter at a time. A shine runs over the card now and then, and it breathes gently.
+- Every move is a damped spring (`x'' = -k(x - target) - c x'`, stepped at a fixed 240 Hz so it moves the same at
+  any frame rate).
+- Afterwards the card, the medallion and the sticker fade away and the words slide into the corner: just
+  **v1.30 REIMAGINED**, see-through (55 %), so the game shows through it (**Keep badge on screen**, on by default);
+  turned off, the whole badge pops away after about 7.5 seconds.
 - **Insert > Game > LBP3 Reimagined**: Version badge (on/off), Keep badge on screen, Replay badge.
 - The launcher shows the same badge over its banner, has the switch on **Extras > Menus and trophies** and a
   **Replay badge** button (`launcher/reimagined_badge.py`, rendered with PIL from the same fonts).
@@ -35,7 +44,7 @@ They are looked for in `LBPPC_REIMAGINED_FONTS`, `fonts\` next to the game, then
 `Fonts\LittleBigPlanet` (run.py sets `LBPPC_REIMAGINED_FONTS` when it finds them). The font files are not part of the
 repository; without them the badge uses Fredoka and a drawn pod.
 
-`lbppc.ini`: `reimagined_badge=1`, `reimagined_badge_pinned=0`.
+`lbppc.ini`: `reimagined_badge=1`, `reimagined_badge_stay=1`.
 
 ## Sun raycast
 

@@ -896,11 +896,11 @@ void BadgeRows() {
     auto& r = Reimagined::Get();
     PageSection("LBP3 Reimagined");
     Checkbox("Version badge", r.badge);
-    Hint("The v1.28 -> v1.30 REIMAGINED badge at the top left when the game starts. Only what is shown changes: "
+    Hint("The v1.28 -> v1.30 REIMAGINED badge at the top left, a few seconds after the game starts. Only what is shown changes: "
          "the game's network version stays 1.28, so Refresh and shadNet servers keep working.");
     ImGui::BeginDisabled(!r.badge);
-    Checkbox("Keep badge on screen", r.badge_pinned);
-    Hint("After its intro the badge shrinks to a small chip instead of popping away.");
+    Checkbox("Keep badge on screen", r.badge_stay);
+    Hint("On: after its intro the badge stays at the top left, a little smaller. Off: it pops away.");
     if (ImGui::Button("Replay badge")) {
         Reimagined::ReplayBadge();
     }
@@ -2412,6 +2412,72 @@ void EndSheet(const MenuSkin::Skin& skin) {
     if (sheet_actions.restart) {
         BbSettings::Save();
         runtime_restart();
+    }
+}
+
+// LBP3 Reimagined: the menu springs open (a back-out pop from its centre) and each page's rows cascade in, one after
+// another, sliding in from the right with a little overshoot. Only the drawn picture moves (the draw lists, after the
+// menu is laid out): every row, switch and button is where ImGui put it, so clicks and the controller are unchanged.
+float menu_anim = 10.0f, page_anim = 10.0f;
+int anim_page = -1;
+bool anim_was_open = false;
+
+float BackOut(float p) {
+    constexpr float c1 = 1.70158f, c3 = c1 + 1.0f;
+    const float q = p - 1.0f;
+    return 1.0f + c3 * q * q * q + c1 * q * q;
+}
+
+void ScaleFade(ImDrawList* list, ImVec2 c, float scale, float alpha) {
+    for (ImDrawVert& v : list->VtxBuffer) {
+        v.pos = ImVec2(c.x + (v.pos.x - c.x) * scale, c.y + (v.pos.y - c.y) * scale);
+        const unsigned a = unsigned(float((v.col >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
+        v.col = (v.col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+    }
+}
+
+void AnimateMenu(float dt) {
+    if (!menu_open) {
+        anim_was_open = false;
+        return;
+    }
+    if (!anim_was_open) {
+        anim_was_open = true;
+        menu_anim = page_anim = 0.0f;
+    }
+    if (const int page = CurrentPage(); page != anim_page) {
+        anim_page = page;
+        page_anim = 0.0f;
+    }
+    menu_anim += dt;
+    page_anim += dt;
+    constexpr float PopTime = 0.38f, RowTime = 0.34f, RowGap = 0.035f, CascadeEnd = 1.2f;
+    if (menu_anim >= PopTime && page_anim >= CascadeEnd) return;
+    ImGuiWindow* root = ImGui::FindWindowByName("###settings");
+    if (!root || !root->Active) return;
+    const float k = base_scale;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (page_anim < CascadeEnd) { // the page body (the sheet's child window): rows by their height
+        const float row = 44.0f * k;
+        for (ImGuiWindow* w : g.Windows) {
+            if (w == root || !w->Active || w->RootWindow != root || !(w->Flags & ImGuiWindowFlags_ChildWindow)) continue;
+            const float top = w->Pos.y;
+            for (ImDrawVert& v : w->DrawList->VtxBuffer) {
+                const float delay = std::min(std::max(0.0f, v.pos.y - top) / row * RowGap, 0.6f);
+                const float p = std::clamp((page_anim - delay) / RowTime, 0.0f, 1.0f);
+                v.pos.x += (1.0f - BackOut(p)) * 70.0f * k;
+                const unsigned a = unsigned(float((v.col >> IM_COL32_A_SHIFT) & 0xFF) * std::min(1.0f, p * 2.2f));
+                v.col = (v.col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+            }
+        }
+    }
+    if (menu_anim < PopTime) { // the whole menu pops open from its centre
+        const float p = std::clamp(menu_anim / PopTime, 0.0f, 1.0f);
+        const float scale = 0.82f + 0.18f * BackOut(p);
+        const ImVec2 c(root->Pos.x + root->Size.x * 0.5f, root->Pos.y + root->Size.y * 0.5f);
+        for (ImGuiWindow* w : g.Windows) {
+            if (w->Active && w->RootWindow == root) ScaleFade(w->DrawList, c, scale, std::min(1.0f, p * 3.0f));
+        }
     }
 }
 
@@ -3937,6 +4003,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (menu_open) {
         Menu();
     }
+    AnimateMenu(io.DeltaTime); // LBP3 Reimagined: the menu pops open, its rows cascade in
     if (choice_active) {
         ChoiceBox(); // lbp3 (merge M-R8)
     }

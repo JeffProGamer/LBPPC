@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include "bbport_settings.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "lbp3_runtime.h" // LBP3 Reimagined: where the player is (the badge waits for the game)
 #include "lbp3_ui_style.h"
 
 #ifdef _WIN32
@@ -48,8 +50,8 @@ bool SetKey(const std::string& key, const std::string& value) {
     const int i = std::atoi(value.c_str());
     if (key == "reimagined_badge") {
         v.badge = i != 0;
-    } else if (key == "reimagined_badge_pinned") {
-        v.badge_pinned = i != 0;
+    } else if (key == "reimagined_badge_stay") {
+        v.badge_stay = i != 0;
     } else if (key == "sun_raycast") {
         v.sun_raycast = i != 0;
     } else if (key == "sun_quality") {
@@ -82,9 +84,9 @@ void SaveKeys(FILE* file) {
     std::string quality = SunQualityNames[std::clamp(v.sun_quality.load(), 0, SunQualityCount - 1)];
     for (char& c : quality) c = char(std::tolower(static_cast<unsigned char>(c)));
     std::fprintf(file,
-                 "reimagined_badge=%d\nreimagined_badge_pinned=%d\nsun_raycast=%d\nsun_quality=%s\nsun_pitch=%.1f\n"
+                 "reimagined_badge=%d\nreimagined_badge_stay=%d\nsun_raycast=%d\nsun_quality=%s\nsun_pitch=%.1f\n"
                  "sun_yaw=%.1f\nsun_intensity=%.2f\nsun_scatter=%.2f\nsun_shadow_softness=%.2f\n",
-                 int(v.badge.load()), int(v.badge_pinned.load()), int(v.sun_raycast.load()), quality.c_str(),
+                 int(v.badge.load()), int(v.badge_stay.load()), int(v.sun_raycast.load()), quality.c_str(),
                  v.sun_pitch.load(), v.sun_yaw.load(), v.sun_intensity.load(), v.sun_scatter.load(),
                  v.sun_shadow_softness.load());
 }
@@ -146,43 +148,103 @@ struct Spring {
     }
 };
 
-// The badge's timeline (seconds since the intro started).
-constexpr float FlipAt = 1.35f;   // v1.28 squashes away, v1.30 pops in
-constexpr float StampAt = 1.75f;  // the REIMAGINED stamp slaps down
-constexpr float LeaveAt = 7.5f;   // not pinned: the badge pops away
-constexpr float ChipAt = 7.5f;    // pinned: it shrinks to a chip
+// The badge's timeline (seconds since its intro started). It starts only once the player is in the game (the Pod, a
+// level, Create: runtime_lbp3_place), never over the boot logos, the intro film or a loading screen.
+constexpr float MedalAt = 0.55f;                       // the pod medallion pops in, spinning
+constexpr float ScribbleAt = 1.15f, ScribbleTime = 0.35f; // an ink scribble crosses out v1.28
+constexpr float FlipAt = 1.65f;                        // v1.28 squashes away...
+constexpr float NewAt = 1.80f;                         // ...and v1.30 springs in, with sparkles and score bubbles
+constexpr float StickerAt = 2.25f;                     // the red sticker is slapped on
+constexpr float LetterAt = 2.40f, LetterGap = 0.06f;   // R-E-I-M-A-G-I-N-E-D stamped one letter at a time
+constexpr float ShineAt = 3.30f, ShineTime = 0.7f, ShineEvery = 9.0f; // a shine runs over the card now and then
+constexpr float RestAt = 6.0f;   // staying: the frame fades away, the words stay, see-through, at RestScale
+constexpr float LeaveAt = 7.5f;  // not staying: it pops away
+constexpr float SettleIn = 1.2f; // in the game this long before the first intro (the first frames of the Pod)
+constexpr float FallbackDelay = 8.0f; // no place known (not LBP3 1.28): the intro this long after the overlay starts
+constexpr float RestScale = 0.82f;
+constexpr float RestTextAlpha = 0.55f; // the words at rest: seen, but the game shows through
+constexpr float CardW = 360.0f, CardH = 112.0f; // at 1080p
+constexpr int LetterCount = 10;  // REIMAGINED
+constexpr int MaxParticles = 64;
+
+struct Particle {
+    float x, y, vx, vy, life, max, size, turn;
+    int kind; // 0 cardboard dust, 1 sparkle, 2 score bubble
+};
 
 struct Badge {
     std::mutex mutex;
-    bool started = false, flipped = false, stamped = false, leaving = false;
-    float time = 0.0f, step_left = 0.0f;
-    Spring scale{0.0f, 0.0f, 0.0f, 210.0f, 11.0f};   // the whole badge
-    Spring tilt{0.0f, 0.0f, 0.0f, 170.0f, 8.0f};     // radians: the cardboard wobble
-    Spring old_text{1.0f, 0.0f, 1.0f, 320.0f, 18.0f}; // v1.28's horizontal size
-    Spring new_text{0.0f, 0.0f, 0.0f, 300.0f, 12.0f}; // v1.30's
-    Spring stamp{0.0f, 0.0f, 0.0f, 380.0f, 15.0f};    // REIMAGINED: 0 hidden, 1 stuck down
-    Spring spin{0.0f, 0.0f, 0.0f, 120.0f, 9.0f};      // the medallion's turn (radians)
-    Spring chip{0.0f, 0.0f, 0.0f, 200.0f, 16.0f};     // 0 full badge, 1 compact chip
+    bool started = false, landed = false, medal_done = false, flipped = false, new_done = false, sticker_done = false;
+    bool leaving = false;
+    int letters_done = 0;
+    float time = 0.0f, step_left = 0.0f, next_shine = ShineAt, shine = -1.0f;
+    // Springs (badge units: 1080p pixels, angles in radians).
+    Spring drop{-230.0f, 0.0f, 0.0f, 170.0f, 10.0f};   // the card falls in from above the screen
+    Spring swing{0.0f, 0.0f, 0.0f, 95.0f, 5.5f};       // and swings like a hanging tag
+    Spring squash_x{1.0f, 0.0f, 1.0f, 420.0f, 16.0f};  // the landing's squash and stretch
+    Spring squash_y{1.0f, 0.0f, 1.0f, 420.0f, 16.0f};
+    Spring medal{0.0f, 0.0f, 0.0f, 260.0f, 12.0f};     // the medallion's size
+    Spring spin{0.0f, 0.0f, 0.0f, 110.0f, 8.0f};       // its turn
+    Spring old_text{1.0f, 0.0f, 1.0f, 320.0f, 18.0f};  // v1.28's horizontal size
+    Spring new_text{0.0f, 0.0f, 0.0f, 300.0f, 12.0f};  // v1.30's
+    Spring sticker{0.0f, 0.0f, 0.0f, 380.0f, 15.0f};   // the red sticker under it
+    Spring letters[LetterCount];                       // each letter of REIMAGINED
+    Spring rest{0.0f, 0.0f, 0.0f, 60.0f, 11.0f};       // 0 the whole badge, 1 the words only (RestScale)
+    Spring shown{1.0f, 0.0f, 1.0f, 230.0f, 14.0f};     // 0 while the player is not in the game (loading, films)
+    Particle parts[MaxParticles];
+    int part_count = 0;
+    unsigned rng = 0x5eed1234u;
+    float scribble = 0.0f; // 0..1 drawn
+
+    float Random(float lo, float hi) {
+        rng = rng * 1664525u + 1013904223u;
+        return lo + (hi - lo) * float((rng >> 8) & 0xFFFF) / 65535.0f;
+    }
+    void Add(int kind, float x, float y, float vx, float vy, float life, float size) {
+        if (part_count == MaxParticles) return;
+        parts[part_count++] = {x, y, vx, vy, life, life, size, Random(-6.0f, 6.0f), kind};
+    }
     void Restart() {
         started = true;
-        flipped = stamped = leaving = false;
-        time = step_left = 0.0f;
-        scale.Snap(0.0f);
-        scale.target = 1.0f;
-        scale.Kick(2.0f);
-        tilt.Snap(-0.10f);
-        tilt.target = -0.035f;
-        tilt.Kick(1.6f);
+        landed = medal_done = flipped = new_done = sticker_done = leaving = false;
+        letters_done = 0;
+        time = step_left = scribble = 0.0f;
+        next_shine = ShineAt;
+        shine = -1.0f;
+        drop.Snap(-230.0f);
+        drop.target = 0.0f;
+        swing.Snap(0.34f);
+        swing.target = -0.03f;
+        squash_x.Snap(1.0f);
+        squash_y.Snap(1.0f);
+        medal.Snap(0.0f);
+        spin.Snap(0.0f);
         old_text.Snap(1.0f);
         new_text.Snap(0.0f);
-        stamp.Snap(0.0f);
-        spin.Snap(0.0f);
-        chip.Snap(0.0f);
+        sticker.Snap(0.0f);
+        for (Spring& l : letters) l = Spring{0.0f, 0.0f, 0.0f, 520.0f, 17.0f};
+        rest.Snap(0.0f);
+        shown.Snap(1.0f);
+        part_count = 0;
     }
-    bool Visible() const { return started && !(leaving && scale.x < 0.02f && std::abs(scale.v) < 0.05f); }
+    bool Visible() const { return started && !(leaving && shown.x < 0.02f && std::abs(shown.v) < 0.05f); }
 } badge;
 
-std::atomic<bool> replay_requested{true}; // the first frame starts the intro (when the badge is on)
+std::atomic<bool> replay_requested{false}; // Replay: the intro again, at once
+bool first_intro_pending = true;          // the start's intro, once the player is in the game (badge.mutex)
+float overlay_time = 0.0f;                // seconds the overlay has drawn while the first intro waits
+float in_game_time = 0.0f;                // seconds in the game while it waits
+float place_poll = 0.0f;                  // the place is read 4 times a second
+bool place_known = false, in_game = false;
+
+// "In the Pod", "Playing ...", "Creating a custom level", "Playtesting ...", "On their moon": in the game. "Starting
+// up", "Loading", "Watching ..." (the intro film, cutscenes, tutorials): not.
+bool InGamePlace(const char* details) {
+    for (const char* prefix : {"In the", "Playing", "Creating", "Playtesting", "On their"}) {
+        if (!std::strncmp(details, prefix, std::strlen(prefix))) return true;
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Drawing helpers: chunky ink outline + hard drop shadow (the in-game sticker look), text squash and turn.
@@ -221,13 +283,24 @@ void InkText(ImDrawList* draw, ImFont* font, float size, ImVec2 center, ImU32 fi
     TransformVertices(draw, first, center, sx, sy, angle);
 }
 
+// Multiplies the alpha of the vertices [from, to) by `alpha` (fades a part already drawn).
+void FadeVertices(ImDrawList* draw, int from, int to, float alpha) {
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    if (alpha >= 0.999f) return;
+    for (int i = from; i < to; ++i) {
+        ImU32& c = draw->VtxBuffer[i].col;
+        const unsigned a = unsigned(float((c >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
+        c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+    }
+}
+
 ImU32 Alpha(ImU32 color, float alpha) {
     const unsigned a = unsigned(std::clamp(alpha, 0.0f, 1.0f) * float((color >> IM_COL32_A_SHIFT) & 0xFF));
     return (color & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
 }
 
 // The medallion: a round Popit pod button, ink rim, orange face, the Sackboy glyph (Popit 'A').
-void Medallion(ImDrawList* draw, ImVec2 c, float r, float spin, float k) {
+void Medallion(ImDrawList* draw, ImVec2 c, float r, float spin, float k, float wave) {
     namespace Cr = Lbp3Ui::Craft;
     draw->AddCircleFilled(ImVec2(c.x + 4.0f * k, c.y + 5.0f * k), r + 3.5f * k, IM_COL32(0, 0, 0, 150), 40);
     draw->AddCircleFilled(c, r + 3.5f * k, Cr::Ink, 40);
@@ -244,7 +317,7 @@ void Medallion(ImDrawList* draw, ImVec2 c, float r, float spin, float k) {
     const float glyph = r * 2.3f; // Popit's pictures sit small in their em square
     if (font_icons) {
         const char* sackboy = "A"; // Popit.TTF 0x41: Sackboy
-        InkText(draw, font_icons, glyph, ImVec2(c.x, c.y + r * 0.04f), Cr::Paper, sackboy, 1.0f, 1.0f, std::sin(spin) * 0.35f,
+        InkText(draw, font_icons, glyph, ImVec2(c.x, c.y + r * 0.04f), Cr::Paper, sackboy, 1.0f, 1.0f, std::sin(spin) * 0.35f + wave,
                 2.2f * k, ImVec2(0, 0), Cr::Ink, 0);
     } else {
         // No Popit: a drawn Sackboy head (two stitched eyes, a zip smile) on the pod.
@@ -298,144 +371,322 @@ bool BadgeVisible() {
     if (!Get().badge) return false;
     if (replay_requested.load(std::memory_order_relaxed)) return true;
     std::scoped_lock lock{badge.mutex};
-    return badge.Visible();
+    return first_intro_pending || badge.Visible(); // the overlay draws while the first intro waits, to watch the place
 }
 
+namespace {
+
+// A four-point sparkle: two crossed diamonds.
+void Sparkle(ImDrawList* draw, ImVec2 c, float r, float turn, ImU32 color) {
+    for (int arm = 0; arm < 2; ++arm) {
+        const float a = turn + float(arm) * Pi * 0.5f;
+        const float ca = std::cos(a), sa = std::sin(a);
+        const ImVec2 p[4] = {ImVec2(c.x + ca * r, c.y + sa * r), ImVec2(c.x - sa * r * 0.22f, c.y + ca * r * 0.22f),
+                             ImVec2(c.x - ca * r, c.y - sa * r), ImVec2(c.x + sa * r * 0.22f, c.y - ca * r * 0.22f)};
+        draw->AddConvexPolyFilled(p, 4, color);
+    }
+}
+
+// Badge-local positions (1080p pixels from the card's top-left corner) of its parts.
+constexpr float MedalR = CardH * 0.36f;
+constexpr float TextLeft = 14.0f + 2.0f * MedalR + 14.0f;
+constexpr float TextMid = TextLeft + (CardW - 14.0f - TextLeft) * 0.5f;
+constexpr float VersionY = CardH * 0.34f, StickerY = CardH * 0.76f;
+
+void Timeline(Badge& b, bool stay) {
+    const float t = b.time;
+    if (!b.landed && b.drop.x > -3.0f && b.drop.v > 0.0f) { // the card hits its place: squash, swing, dust
+        b.landed = true;
+        b.squash_y.Kick(-5.5f);
+        b.squash_x.Kick(3.8f);
+        b.swing.Kick(-0.9f);
+        for (int i = 0; i < 16; ++i) {
+            b.Add(0, b.Random(10.0f, CardW - 10.0f), CardH - 4.0f, b.Random(-160.0f, 160.0f), b.Random(-170.0f, -40.0f),
+                  b.Random(0.45f, 0.9f), b.Random(3.0f, 7.0f));
+        }
+    }
+    if (!b.medal_done && t >= MedalAt) {
+        b.medal_done = true;
+        b.medal.target = 1.0f;
+        b.medal.Kick(9.0f);
+        b.spin.target = 2.0f * Pi;
+        b.spin.Kick(4.0f);
+    }
+    b.scribble = std::clamp((t - ScribbleAt) / ScribbleTime, 0.0f, 1.0f);
+    if (!b.flipped && t >= FlipAt) {
+        b.flipped = true;
+        b.old_text.target = 0.0f;
+        b.old_text.Kick(-3.0f);
+        b.swing.Kick(-0.5f);
+    }
+    if (!b.new_done && t >= NewAt) {
+        b.new_done = true;
+        b.new_text.target = 1.0f;
+        b.new_text.Kick(7.0f);
+        b.squash_y.Kick(2.5f);
+        b.squash_x.Kick(-1.5f);
+        for (int i = 0; i < 12; ++i) {
+            const float a = float(i) * 2.0f * Pi / 12.0f + b.Random(-0.2f, 0.2f), speed = b.Random(90.0f, 190.0f);
+            b.Add(1, TextMid, VersionY, std::cos(a) * speed, std::sin(a) * speed, b.Random(0.5f, 0.9f), b.Random(6.0f, 12.0f));
+        }
+        for (int i = 0; i < 8; ++i) {
+            b.Add(2, b.Random(TextLeft, CardW - 10.0f), b.Random(30.0f, CardH - 10.0f), b.Random(-20.0f, 20.0f),
+                  b.Random(-95.0f, -50.0f), b.Random(1.2f, 2.2f), b.Random(6.0f, 13.0f));
+        }
+    }
+    if (!b.sticker_done && t >= StickerAt) {
+        b.sticker_done = true;
+        b.sticker.target = 1.0f;
+        b.sticker.Kick(8.0f);
+    }
+    while (b.letters_done < LetterCount && t >= LetterAt + float(b.letters_done) * LetterGap) {
+        Spring& l = b.letters[b.letters_done];
+        l.target = 1.0f;
+        l.Kick(10.0f);
+        b.swing.Kick(b.letters_done % 2 ? 0.12f : -0.12f);
+        if (++b.letters_done == LetterCount) { // the last letter lands: a thump and a few sparkles
+            b.squash_y.Kick(-3.0f);
+            b.squash_x.Kick(2.0f);
+            for (int i = 0; i < 6; ++i) {
+                b.Add(1, TextMid + b.Random(-80.0f, 80.0f), StickerY + b.Random(-14.0f, 14.0f), b.Random(-60.0f, 60.0f),
+                      b.Random(-90.0f, -20.0f), b.Random(0.4f, 0.7f), b.Random(5.0f, 9.0f));
+            }
+        }
+    }
+    if (t >= b.next_shine) {
+        b.shine = 0.0f;
+        b.next_shine = t + ShineEvery;
+    }
+    if (stay && t >= RestAt && b.rest.target == 0.0f) {
+        b.rest.target = 1.0f;
+        b.rest.Kick(1.5f);
+        b.swing.Kick(0.4f);
+    } else if (!stay) {
+        b.rest.target = 0.0f;
+    }
+    if (!stay && t >= LeaveAt && !b.leaving) {
+        b.leaving = true;
+        b.shown.target = 0.0f;
+        b.shown.Kick(2.0f); // a little hop before it pops away
+        b.swing.Kick(1.6f);
+    }
+    if (stay && b.leaving) b.leaving = false;
+}
+
+void Step(Badge& b, float dt) {
+    for (Spring* s : {&b.drop, &b.swing, &b.squash_x, &b.squash_y, &b.medal, &b.spin, &b.old_text, &b.new_text,
+                      &b.sticker, &b.rest, &b.shown}) {
+        s->Step(dt);
+    }
+    for (Spring& l : b.letters) l.Step(dt);
+    if (b.shine >= 0.0f && (b.shine += dt / ShineTime) > 1.0f) b.shine = -1.0f;
+    int alive = 0;
+    for (int i = 0; i < b.part_count; ++i) {
+        Particle p = b.parts[i];
+        p.life -= dt;
+        if (p.life <= 0.0f) continue;
+        if (p.kind == 0) { // dust: falls
+            p.vy += 650.0f * dt;
+            p.vx *= 1.0f - 1.5f * dt;
+        } else if (p.kind == 1) { // sparkle: slows down
+            p.vx *= 1.0f - 4.0f * dt;
+            p.vy *= 1.0f - 4.0f * dt;
+        } else { // bubble: drifts up, wobbling
+            p.vx = std::sin(p.life * 5.0f + p.turn) * 18.0f;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        b.parts[alive++] = p;
+    }
+    b.part_count = alive;
+}
+
+} // namespace
+
 void DrawBadge(float dt, float k) {
+    std::scoped_lock lock{badge.mutex};
     if (!Get().badge) {
-        std::scoped_lock lock{badge.mutex};
         badge.started = false;
         return;
     }
-    std::scoped_lock lock{badge.mutex};
-    if (replay_requested.exchange(false)) badge.Restart();
-    if (!badge.started) return;
-    const bool pinned = Get().badge_pinned;
-
-    // Timeline events.
-    badge.time += dt;
-    if (!badge.flipped && badge.time >= FlipAt) {
-        badge.flipped = true;
-        badge.old_text.target = 0.0f;
-        badge.old_text.Kick(-3.0f);
-        badge.new_text.target = 1.0f;
-        badge.new_text.Kick(6.0f);
-        badge.spin.target = 2.0f * Pi;
-        badge.tilt.Kick(-1.4f);
-        badge.scale.Kick(1.4f);
-    }
-    if (!badge.stamped && badge.time >= StampAt) {
-        badge.stamped = true;
-        badge.stamp.target = 1.0f;
-        badge.stamp.Kick(9.0f);
-        badge.tilt.Kick(1.1f);
-        badge.scale.Kick(-1.6f); // the stamp's thump squashes the card
-    }
-    if (pinned && badge.time >= ChipAt && badge.chip.target == 0.0f) {
-        badge.chip.target = 1.0f;
-        badge.chip.Kick(2.0f);
-    } else if (!pinned && badge.chip.target != 0.0f) {
-        badge.chip.target = 0.0f;
-    }
-    if (!pinned && badge.time >= LeaveAt && !badge.leaving) {
-        badge.leaving = true;
-        badge.scale.target = 0.0f;
-        badge.scale.Kick(1.8f); // a little hop before it pops away
-        badge.tilt.Kick(2.2f);
-    }
-    if (pinned && badge.leaving) {
-        badge.leaving = false;
-        badge.scale.target = 1.0f;
-    }
-
-    // Fixed 240 Hz spring steps.
-    constexpr float Step = 1.0f / 240.0f;
-    badge.step_left = std::min(badge.step_left + dt, 0.25f);
-    while (badge.step_left >= Step) {
-        badge.step_left -= Step;
-        for (Spring* s : {&badge.scale, &badge.tilt, &badge.old_text, &badge.new_text, &badge.stamp, &badge.spin,
-                          &badge.chip}) {
-            s->Step(Step);
+    // Where the player is, four times a second (runtime_lbp3_place).
+    place_poll -= dt;
+    if (place_poll <= 0.0f) {
+        place_poll = 0.25f;
+        char details[128] = "", state[128] = "";
+        if (Lbp3Runtime::Place(details, sizeof(details), state, sizeof(state)) && details[0]) {
+            place_known = true;
+            in_game = InGamePlace(details);
         }
+    }
+    const bool here = place_known ? in_game : true;
+    if (first_intro_pending) {
+        overlay_time += dt;
+        in_game_time = place_known && in_game ? in_game_time + dt : 0.0f;
+        if ((place_known && in_game_time >= SettleIn) || (!place_known && overlay_time >= FallbackDelay)) {
+            first_intro_pending = false;
+            replay_requested = true;
+            std::printf("Reimagined: version badge intro (in the game)\n");
+            std::fflush(stdout);
+        }
+    }
+    if (replay_requested.exchange(false)) {
+        first_intro_pending = false;
+        badge.Restart();
+    }
+    if (!badge.started) return;
+
+    badge.time += dt;
+    Timeline(badge, Get().badge_stay);
+    if (!badge.leaving) badge.shown.target = here ? 1.0f : 0.0f; // hidden over loading screens and films
+    constexpr float FixedStep = 1.0f / 240.0f;
+    badge.step_left = std::min(badge.step_left + dt, 0.25f);
+    while (badge.step_left >= FixedStep) {
+        badge.step_left -= FixedStep;
+        Step(badge, FixedStep);
     }
     if (!badge.Visible()) {
         badge.started = false;
         return;
     }
+    const float s = std::max(badge.shown.x, 0.0f) * (1.0f - (1.0f - RestScale) * std::clamp(badge.rest.x, -0.2f, 1.2f));
+    if (s < 0.01f) return;
 
     namespace Cr = Lbp3Ui::Craft;
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     ImFont* letters = font_lettering ? font_lettering : Lbp3Ui::DisplayBold();
     if (!letters) letters = ImGui::GetFont();
-
-    const float s = std::max(badge.scale.x, 0.0f);
-    const float chip = std::clamp(badge.chip.x, 0.0f, 1.2f);
-    const float angle = badge.tilt.x;
-    // Full badge 360 x 112 at 1080p; the chip is 190 x 64.
-    const float w = (360.0f + (190.0f - 360.0f) * chip) * k, h = (112.0f + (64.0f - 112.0f) * chip) * k;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 center(viewport->Pos.x + 28.0f * k + w * 0.5f, viewport->Pos.y + 24.0f * k + h * 0.5f);
+    const ImVec2 anchor(viewport->Pos.x + 28.0f * k, viewport->Pos.y + 24.0f * k); // the card's top-left at rest
+    const float drop = badge.drop.x;
+    auto at = [&](float x, float y) { return ImVec2(anchor.x + x * k, anchor.y + (y + drop) * k); };
+    const float w = CardW * k, h = CardH * k;
+    const ImVec2 center = at(CardW * 0.5f, CardH * 0.5f);
     const int first = draw->VtxBuffer.Size;
+    // At rest the card, the medallion and the sticker fade out; the words stay, see-through.
+    const float settled = std::clamp(badge.rest.x, 0.0f, 1.0f);
+    const float frame_alpha = 1.0f - settled;
+    const float words_alpha = 1.0f - (1.0f - RestTextAlpha) * settled;
 
     // The cardboard cut-out: hard shadow, chunky ink outline, card, fibres, stitches.
     Cr::Sticker(draw, center, ImVec2(w, h), 0.0f, 16.0f * k, Cr::Card, Cr::Ink, 4.0f * k, ImVec2(6.0f * k, 7.0f * k),
                 IM_COL32(0, 0, 0, 160));
-    Cr::Sticker(draw, ImVec2(center.x, center.y + h * 0.25f), ImVec2(w - 6.0f * k, h * 0.45f), 0.0f, 12.0f * k,
+    Cr::Sticker(draw, at(CardW * 0.5f, CardH * 0.75f), ImVec2(w - 6.0f * k, h * 0.45f), 0.0f, 12.0f * k,
                 Alpha(Cr::CardDark, 0.4f));
     Cr::Speckle(draw, center, ImVec2(w - 8.0f * k, h - 8.0f * k), 0.0f, 9.0f * k, 1130u);
     Cr::Stitch(draw, center, ImVec2(w, h), 0.0f, 16.0f * k, 7.0f * k, Cr::Paper, 2.2f * k, 7.0f * k, 5.0f * k);
+    const int frame_first = first;
 
-    // Medallion on the left.
-    const float r = h * 0.36f;
-    const ImVec2 medal(center.x - w * 0.5f + r + 14.0f * k, center.y);
-    Medallion(draw, medal, r, badge.spin.x, k);
+    // The shine: a slanted light band running over the card.
+    if (badge.shine >= 0.0f) {
+        const float p = badge.shine;
+        const float left = center.x - w * 0.5f + 6.0f * k, right = center.x + w * 0.5f - 6.0f * k;
+        const float top = center.y - h * 0.5f + 6.0f * k, bottom = center.y + h * 0.5f - 6.0f * k;
+        const float x = left - 60.0f * k + (right - left + 120.0f * k) * p, half = 13.0f * k, slant = 34.0f * k;
+        auto cx = [&](float v) { return std::clamp(v, left, right); };
+        const ImU32 light = IM_COL32(255, 250, 230, int(85.0f * std::sin(Pi * p)));
+        draw->AddQuadFilled(ImVec2(cx(x - half + slant), top), ImVec2(cx(x + half + slant), top),
+                            ImVec2(cx(x + half - slant), bottom), ImVec2(cx(x - half - slant), bottom), light);
+    }
+    FadeVertices(draw, frame_first, draw->VtxBuffer.Size, frame_alpha);
 
-    // The version: v1.28 squashes away, v1.30 springs in.
-    const float text_left = medal.x + r + 14.0f * k;
-    const float text_w = center.x + w * 0.5f - 14.0f * k - text_left;
-    const float version_size = (46.0f + (30.0f - 46.0f) * chip) * k;
-    const ImVec2 version_at(text_left + text_w * 0.5f, center.y - h * (0.16f - 0.16f * chip));
+    // The medallion: pops in spinning; Sackboy keeps waving a little.
+    if (badge.medal.x > 0.02f) {
+        const ImVec2 medal = at(14.0f + MedalR, CardH * 0.5f);
+        const int medal_first = draw->VtxBuffer.Size;
+        Medallion(draw, medal, MedalR * k, badge.spin.x, k, std::sin(badge.time * 2.2f) * 0.10f);
+        TransformVertices(draw, medal_first, medal, badge.medal.x, badge.medal.x, 0.0f);
+        FadeVertices(draw, medal_first, draw->VtxBuffer.Size, frame_alpha);
+    }
+    const int words_first = draw->VtxBuffer.Size;
+
+    // The version: an ink scribble crosses out v1.28, it squashes away, v1.30 springs in.
+    const float version_size = 46.0f * k;
+    const float slide = -(TextLeft - 20.0f) * settled; // the words move into the corner as the medallion goes
+    const ImVec2 version_at = at(TextMid + slide, VersionY);
     const ImVec2 shadow(3.0f * k, 4.0f * k);
     if (badge.old_text.x > 0.02f) {
-        InkText(draw, letters, version_size, version_at, Cr::Paper, GameVersion, std::max(badge.old_text.x, 0.0f),
-                1.0f + (1.0f - std::clamp(badge.old_text.x, 0.0f, 1.0f)) * 0.25f, 0.0f, 3.0f * k, shadow, Cr::Ink,
-                IM_COL32(0, 0, 0, 150));
+        const int old_first = draw->VtxBuffer.Size;
+        InkText(draw, letters, version_size, version_at, Cr::Paper, GameVersion, 1.0f, 1.0f, 0.0f, 3.0f * k, shadow,
+                Cr::Ink, IM_COL32(0, 0, 0, 150));
+        if (badge.scribble > 0.0f) {
+            const ImVec2 ext = letters->CalcTextSizeA(version_size, FLT_MAX, 0.0f, GameVersion);
+            constexpr int Points = 14;
+            const float x0 = version_at.x - ext.x * 0.58f, x1 = version_at.x + ext.x * 0.58f;
+            const int shown = std::max(1, int(badge.scribble * Points));
+            for (int i = 0; i <= shown; ++i) {
+                const float u = float(i) / Points;
+                draw->PathLineTo(ImVec2(x0 + (x1 - x0) * u,
+                                        version_at.y + (i % 2 ? -1.0f : 1.0f) * ext.y * 0.16f + std::sin(float(i)) * 2.0f * k));
+            }
+            draw->PathStroke(Cr::RedDeep, 0, 5.0f * k);
+        }
+        const float o = badge.old_text.x;
+        TransformVertices(draw, old_first, version_at, std::max(o, 0.0f), 1.0f + (1.0f - std::clamp(o, 0.0f, 1.0f)) * 0.25f,
+                          0.0f);
     }
     if (badge.new_text.x > 0.02f) {
         const float n = badge.new_text.x;
-        InkText(draw, letters, version_size, version_at, Cr::OrangeLight, ShownVersion, n, 2.0f - std::min(n, 1.3f),
-                0.0f, 3.0f * k, shadow, Cr::Ink, IM_COL32(0, 0, 0, 150));
+        InkText(draw, letters, version_size, version_at, Cr::OrangeLight, ShownVersion, n, 2.0f - std::min(n, 1.3f), 0.0f,
+                3.0f * k, shadow, Cr::Ink, IM_COL32(0, 0, 0, 150));
     }
 
-    // REIMAGINED: a red sticker stamped under the version (hidden in the chip, where it is a small R).
-    if (badge.stamp.x > 0.02f) {
-        const float st = badge.stamp.x;
-        const float drop = 1.0f + std::max(0.0f, 1.0f - st) * 1.6f; // starts big, slams down to size
-        if (chip < 0.5f) {
-            const float a = 1.0f - chip * 2.0f;
-            const float size = 22.0f * k * drop;
-            const ImVec2 at(version_at.x, center.y + h * 0.26f);
-            const ImVec2 box = ImVec2(Cr::TextSize(letters, 22.0f * k, Edition).x + 26.0f * k, 32.0f * k);
-            Cr::Sticker(draw, at, ImVec2(box.x * drop, box.y * drop), -0.06f, 7.0f * k, Alpha(Cr::Red, a), Alpha(Cr::Ink, a),
-                        3.0f * k, ImVec2(4.0f * k, 5.0f * k), Alpha(IM_COL32(0, 0, 0, 150), a));
-            Cr::Stitch(draw, at, ImVec2(box.x * drop, box.y * drop), -0.06f, 7.0f * k, 4.0f * k,
-                       Alpha(IM_COL32(255, 220, 200, 255), a), 1.5f * k, 5.0f * k, 4.0f * k);
-            InkText(draw, letters, size, at, Alpha(Cr::Paper, a), Edition, 1.0f, 1.0f, -0.06f, 2.0f * k,
-                    ImVec2(0, 0), Alpha(Cr::RedDeep, a), 0);
-        } else {
-            const float a = (chip - 0.5f) * 2.0f;
-            const ImVec2 at(center.x + w * 0.5f - 8.0f * k, center.y - h * 0.5f + 6.0f * k);
-            draw->AddCircleFilled(ImVec2(at.x + 2.0f * k, at.y + 3.0f * k), 15.0f * k * st, Alpha(IM_COL32(0, 0, 0, 150), a));
-            draw->AddCircleFilled(at, 15.0f * k * st, Alpha(Cr::Ink, a));
-            draw->AddCircleFilled(at, 12.0f * k * st, Alpha(Cr::Red, a));
-            InkText(draw, letters, 18.0f * k, at, Alpha(Cr::Paper, a), "R", st, st, 0.0f, 1.0f * k, ImVec2(0, 0),
-                    Alpha(Cr::RedDeep, a), 0);
+    // REIMAGINED: a red stitched sticker slapped on, then stamped one letter at a time.
+    if (badge.sticker.x > 0.02f) {
+        constexpr float Tilt = -0.06f;
+        const float st = badge.sticker.x;
+        const float grow = st * (1.0f + std::max(0.0f, 1.0f - st) * 0.6f);
+        const float letter_size = 22.0f * k;
+        const ImVec2 sticker_at = at(TextMid + slide, StickerY);
+        const float text_w = letters->CalcTextSizeA(letter_size, FLT_MAX, 0.0f, Edition).x;
+        const ImVec2 box(text_w + 30.0f * k, 34.0f * k);
+        const int sticker_first = draw->VtxBuffer.Size;
+        Cr::Sticker(draw, sticker_at, ImVec2(box.x * grow, box.y * grow), Tilt, 7.0f * k, Cr::Red, Cr::Ink, 3.0f * k,
+                    ImVec2(4.0f * k, 5.0f * k), IM_COL32(0, 0, 0, 150));
+        if (grow > 0.5f) {
+            Cr::Stitch(draw, sticker_at, ImVec2(box.x * grow, box.y * grow), Tilt, 7.0f * k, 4.0f * k,
+                       IM_COL32(255, 220, 200, 255), 1.5f * k, 5.0f * k, 4.0f * k);
+        }
+        FadeVertices(draw, sticker_first, draw->VtxBuffer.Size, frame_alpha / std::max(words_alpha, 0.01f));
+        float cursor = sticker_at.x - text_w * 0.5f;
+        const float c = std::cos(Tilt), sn = std::sin(Tilt);
+        for (int i = 0; i < LetterCount && Edition[i]; ++i) {
+            const char one[2] = {Edition[i], 0};
+            const float advance = letters->CalcTextSizeA(letter_size, FLT_MAX, 0.0f, one).x;
+            const float dx = cursor + advance * 0.5f - sticker_at.x;
+            cursor += advance;
+            const float lx = badge.letters[i].x;
+            if (lx <= 0.02f) continue;
+            const ImVec2 lc(sticker_at.x + dx * c, sticker_at.y + dx * sn);
+            const float big = 1.0f + std::max(0.0f, 1.0f - lx) * 1.8f; // starts big, slams down
+            const float turn = Tilt + (1.0f - std::min(lx, 1.0f)) * (i % 2 ? 0.6f : -0.6f);
+            InkText(draw, letters, letter_size, lc, Cr::Paper, one, big, big, turn, 2.0f * k, ImVec2(0, 0), Cr::RedDeep, 0);
         }
     }
 
-    // The whole badge springs from its top-left corner and wobbles as one piece of card.
-    const ImVec2 pivot(center.x - w * 0.5f, center.y - h * 0.5f);
-    TransformVertices(draw, first, pivot, s, s, angle);
+    FadeVertices(draw, words_first, draw->VtxBuffer.Size, words_alpha);
+
+    // Dust, sparkles and score bubbles.
+    for (int i = 0; i < badge.part_count; ++i) {
+        const Particle& p = badge.parts[i];
+        const float life = p.life / p.max;
+        const ImVec2 pos = at(p.x, p.y);
+        if (p.kind == 0) {
+            draw->AddCircleFilled(pos, p.size * k * (0.5f + 0.5f * life), Alpha(Cr::CardDark, life), 10);
+        } else if (p.kind == 1) {
+            Sparkle(draw, pos, p.size * k * (0.4f + 0.6f * life), p.turn + badge.time * 3.0f,
+                    Alpha(i % 2 ? Cr::OrangeLight : Cr::White, std::min(1.0f, life * 1.5f)));
+        } else {
+            Cr::Bubble(draw, pos, p.size * k, std::min(1.0f, life * 1.6f));
+        }
+    }
+
+    // Squash and stretch from the bottom edge; the swing (and, once settled, a slow breath) from the top middle, like
+    // a hanging tag; then the size (shown / resting) from the screen corner.
+    TransformVertices(draw, first, at(CardW * 0.5f, CardH), badge.squash_x.x, badge.squash_y.x, 0.0f);
+    const float breath = badge.time > 3.6f ? std::sin(badge.time * 1.4f) * 0.012f : 0.0f;
+    TransformVertices(draw, first, at(CardW * 0.5f, 0.0f), 1.0f, 1.0f, badge.swing.x + breath);
+    TransformVertices(draw, first, anchor, s, s, 0.0f);
 }
 
 SunPass CurrentSun() {

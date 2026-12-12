@@ -3,7 +3,7 @@
 // LittleBigPlanet fonts, and the settings of the sun raycast pass (post_process.frag). Only what is shown changes:
 // the game, its files and the network/protocol version (1.28, which Refresh and shadNet expect) stay as they are.
 //
-// lbppc.ini keys (BbSettings::RegisterKeys): reimagined_badge, reimagined_badge_pinned, sun_raycast,
+// lbppc.ini keys (BbSettings::RegisterKeys): reimagined_badge, reimagined_badge_stay, sun_raycast,
 // sun_quality, sun_pitch, sun_yaw, sun_intensity, sun_scatter, sun_shadow_softness.
 #pragma once
 
@@ -26,7 +26,7 @@ inline constexpr int SunSamples[SunQualityCount] = {16, 32, 64};
 
 struct Values {
     std::atomic<bool> badge{true};         ///< the version badge at start (and on Replay)
-    std::atomic<bool> badge_pinned{false}; ///< after its intro the badge stays as a small chip
+    std::atomic<bool> badge_stay{true}; ///< after its intro the badge stays top left, a little smaller
     std::atomic<bool> sun_raycast{false};
     std::atomic<int> sun_quality{SunMedium};
     std::atomic<float> sun_pitch{38.0f};  ///< degrees above the horizon (0..90)
