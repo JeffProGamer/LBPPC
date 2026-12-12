@@ -37,8 +37,11 @@ REPORTS_HINT = N_('Saved on this PC; nothing is sent. The picture shows what is 
 # the menu's order).
 GAME_EXTRAS = [('trophies', N_('Trophies'), True),
                ('save_chooser', N_('Save list with pictures'), False),
-               ('mute_unfocused', N_('Mute in the background'), False)]
-GAME_EXTRAS_HINTS = {'save_chooser': N_('A list to pick from when the game asks which save to use.')}
+               ('mute_unfocused', N_('Mute in the background'), False),
+               ('reimagined_badge', N_('Version badge'), True)]
+GAME_EXTRAS_HINTS = {'save_chooser': N_('A list to pick from when the game asks which save to use.'),
+                     'reimagined_badge': N_('LBP3 Reimagined: v1.28 -> v1.30 at the top left (the game stays 1.28 '
+                                            'online).')}
 # M-R13: the in-game menu's Look list (bbport_overlay.cpp LookRows): three looks, with their lbppc.ini menu_style
 # values. Looks 1 and 2 (the dark and craft colours) keep working and are listed only while chosen. M-R17 (Ethan: one
 # project): named by what they look like.
@@ -106,6 +109,11 @@ IN_GAME_ONLY = {
     'bloom': 'a picture switch next to the upscaler (Insert > Display)',
     'async_shaders': 'a compiler switch from before 0.2.0; the Debug page has Background shader builds',
     'dlss_model': 'a DLSS detail (Insert > Display)',
+    # LBP3 Reimagined (gpu/shim/lbp3_reimagined.cpp): set live while looking at the picture.
+    'reimagined_badge_pinned': 'a detail of the version badge (Insert > Game)',
+    'sun_raycast': 'tuned live against the picture (Insert > Display > Sun raycast)', 'sun_quality': 'as sun_raycast',
+    'sun_pitch': 'as sun_raycast', 'sun_yaw': 'as sun_raycast', 'sun_intensity': 'as sun_raycast',
+    'sun_scatter': 'as sun_raycast', 'sun_shadow_softness': 'as sun_raycast',
 }
 
 

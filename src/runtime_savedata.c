@@ -171,6 +171,9 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     int exists=!stat(host,&st) && S_ISDIR(st.st_mode);
     if ((mode & MODE_CREATE) && exists) return ERR_EXISTS;
     if (!(mode & (MODE_CREATE|MODE_CREATE2)) && !exists) return ERR_NOT_FOUND;
+    /* LBP3 Reimagined: mounted to be written: a rolling backup first (runtime_savebackup.c), so a write cut short
+     * (crash, power cut) or a bad profile save can be undone. */
+    if (exists && !(mode & MODE_RDONLY)) runtime_savebackup_before_write(host,meta);
     pthread_mutex_lock(&lock);
     int slot=-1;
     for (int i=0;i<SLOTS;++i) {
@@ -351,6 +354,8 @@ static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write)
     pthread_mutex_lock(&lock);
     if (!memory_size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
     if ((uint64_t)offset+size>memory_size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
+    /* LBP3 Reimagined: memory.dat is written in place: backed up first (at most every few minutes). */
+    if (write) runtime_savebackup_before_write(memory_path,NULL);
     FILE *f=fopen(memory_path,"r+b");
     int32_t r=ERR_INTERNAL;
     if (f && !fseek(f,offset,SEEK_SET) &&
@@ -373,5 +378,8 @@ static const RuntimeExport exports[]={
     {"sceSaveDataSetSaveDataMemory",memory_set},
 };
 uintptr_t runtime_savedata_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
-void runtime_savedata_report(void) { printf("Runtime: save data mounts=%zu, memory writes=%zu\n",mounts_done,memory_writes); }
+void runtime_savedata_report(void) {
+    printf("Runtime: save data mounts=%zu, memory writes=%zu, backups before writing=%u\n",mounts_done,memory_writes,
+           runtime_savebackup_count());
+}
 

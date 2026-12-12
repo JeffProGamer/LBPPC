@@ -259,6 +259,24 @@ static int fold_case(char *path,size_t keep) {
     return !host_stat(path,&s);
 }
 #endif
+/* LBP3 Reimagined: the mods folder (LBPPC_REIMAGINED_MODS), or NULL when unset or not a folder. Read once. */
+static const char *reimagined_mods_root(void) {
+    static char root[512];
+    static int state; /* 0 unread, 1 set, 2 none */
+    if (__atomic_load_n(&state,__ATOMIC_ACQUIRE)==0) {
+        const char *env=getenv("LBPPC_REIMAGINED_MODS");
+        HostStat s;
+        int ok=env && *env && strlen(env)<sizeof(root) && !strstr(env,"..") && !host_stat(env,&s) && S_ISDIR(s.st_mode);
+        if (ok) {
+            snprintf(root,sizeof(root),"%s",env);
+            size_t n=strlen(root);
+            while (n>1 && (root[n-1]=='/' || root[n-1]=='\\')) root[--n]=0;
+            printf("Runtime: Reimagined mods read over /app0 from %s\n",root);
+        }
+        __atomic_store_n(&state,ok ? 1 : 2,__ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&state,__ATOMIC_ACQUIRE)==1 ? root : NULL;
+}
 /* Resolve a guest path to a host path; returns 0 or a host errno. */
 static int translate_path(const char *guest,char *out,size_t size,int overlay) {
     if (!guest || !*guest) return ENOENT;
@@ -283,7 +301,24 @@ static int translate_path(const char *guest,char *out,size_t size,int overlay) {
     }
     pthread_mutex_unlock(&lock);
     int found=0;
-    if (!result && app0 && overlay && update_root[0]) {
+    /* LBP3 Reimagined: runtime texture / material / any-file overrides. A regular file at the same path under
+     * LBPPC_REIMAGINED_MODS (run.py: <workspace>/reimagined_mods) is read instead of the update's or the game's. Read
+     * only, like every game mount: the dump on disk is never changed, and removing the file undoes the override. */
+    if (!result && app0 && overlay) {
+        const char *mods=reimagined_mods_root();
+        char candidate[1024]; HostStat file;
+        /* only files: a folder of the same name never hides the game's own (its listing stays the game's) */
+        if (mods && (size_t)snprintf(candidate,sizeof(candidate),"%s%s",mods,buffer+best)<sizeof(candidate) &&
+            (!host_stat(candidate,&file) || (fold_case(candidate,strlen(mods)) && !host_stat(candidate,&file))) &&
+            S_ISREG(file.st_mode)) {
+            found=1;
+            if ((size_t)snprintf(out,size,"%s",candidate)>=size) result=ENAMETOOLONG;
+            static unsigned told;
+            if (!result && __atomic_fetch_add(&told,1,__ATOMIC_RELAXED)<32)
+                printf("Reimagined mods: %s -> %s\n",buffer,candidate);
+        }
+    }
+    if (!result && app0 && overlay && update_root[0] && !found) {
         char candidate[1024]; HostStat file;
         if ((size_t)snprintf(candidate,sizeof(candidate),"%s%s",update_root,buffer+best)<sizeof(candidate) &&
             (!host_stat(candidate,&file) || fold_case(candidate,strlen(update_root)))) {

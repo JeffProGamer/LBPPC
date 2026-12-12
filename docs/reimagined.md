@@ -1,0 +1,96 @@
+# LBP3 Reimagined (v1.30)
+
+A layer of PC-only additions on top of LBPPC. The game still runs LittleBigPlanet 3 **1.28** from your own dump: the
+"v1.30" is what the badge shows, not a different game build. The network/protocol version stays 1.28, so Refresh and
+shadNet servers see the same game as any LBPPC player. Your game and update folders are only read, never written.
+
+LBPPC's code, credits and licences (GPL-2.0-or-later, GPL-3.0 for the launcher) are unchanged; everything below is
+under the same licences.
+
+## The version badge
+
+`gpu/shim/lbp3_reimagined.cpp`, drawn by the in-game overlay (Dear ImGui) at the top left.
+
+- A stitched cardboard cut-out: chunky ink outline, hard drop shadow, cardboard fibres, dashed stitches.
+- A round Popit pod medallion with Sackboy (`Popit.TTF`, glyph `A` / 0x41).
+- `v1.28` squashes away and `v1.30` springs in, then a red **REIMAGINED** sticker slaps down. Every move is a damped
+  spring (`x'' = -k(x - target) - c x'`, stepped at a fixed 240 Hz so it wobbles the same at any frame rate).
+- After about 7.5 seconds it pops away, or with **Keep badge on screen** shrinks to a small chip.
+- **Insert > Game > LBP3 Reimagined**: Version badge (on/off), Keep badge on screen, Replay badge.
+- The launcher shows the same badge over its banner, has the switch on **Extras > Menus and trophies** and a
+  **Replay badge** button (`launcher/reimagined_badge.py`, rendered with PIL from the same fonts).
+
+### Fonts
+
+From `E:\LBP3 REIMAGINED\Fonts\LittleBigPlanet\` (inspected: `cmap` and `name` tables, previews in
+`E:\LBP3 REIMAGINED\_font_preview\`):
+
+| File | Family | Used for |
+|---|---|---|
+| `Core Bandi Face.TTF` | CoreBandiFace Regular | the lettering (readable LBP UI face, Latin-1 and more) |
+| `Popit.TTF` | Popit Regular | icons: 0x21-0x7E pictures (pod, Sackboy poses, buttons), 0xE000 |
+| `Aracne Condensed Regular.ttf`, `Crikey Squats Regular.ttf`, `Eigerdals Heavy.OTF` | | not used |
+
+They are looked for in `LBPPC_REIMAGINED_FONTS`, `fonts\` next to the game, then the workspace's
+`Fonts\LittleBigPlanet` (run.py sets `LBPPC_REIMAGINED_FONTS` when it finds them). The font files are not part of the
+repository; without them the badge uses Fredoka and a drawn pod.
+
+`lbppc.ini`: `reimagined_badge=1`, `reimagined_badge_pinned=0`.
+
+## Sun raycast
+
+`gpu/shadps4/video_core/host_shaders/post_process.frag`, settings from `lbp3_reimagined.h` (push constants in
+`host_passes/pp_pass.h`, filled in `vk_presenter.cpp`).
+
+A screen-space pass in the final post-process step (the one that already applies gamma), so it costs no extra render
+pass or image:
+
+- **Light shafts:** from each pixel, a ray-march toward the sun; bright, open samples along it light the pixel, fading
+  with distance. Interleaved-gradient-noise jitter hides banding at low step counts.
+- **Haze:** a warm glow growing toward the sun, scaled by Scatter / fog.
+- **Soft contact shadows:** a short march toward the sun; a sample much darker than the pixel is taken as a shape in
+  the light's way. Softness widens the march and evens it out.
+
+Presets: **Low** 16 steps, **Medium** 32, **High** 64 (plus 4 to 16 shadow steps). Off, it is one uniform branch.
+
+**Insert > Display > Sun raycast (Reimagined):** Sun raycast, Quality, Sun pitch, Sun yaw, Ray intensity,
+Scatter / fog, Shadow softness — live, in play and in Create mode. It only reads the finished picture: the game's
+simulation, physics and the level thermometer are not touched.
+
+Limits (screen space, no depth buffer at this point): the shafts come from bright parts of the picture, not from the
+level's real geometry, and the pass also lies over the game's own HUD, which LBP3 draws into the same image. Off by
+default (`lbppc.ini sun_raycast=0`; `sun_quality`, `sun_pitch`, `sun_yaw`, `sun_intensity`, `sun_scatter`,
+`sun_shadow_softness`).
+
+Performance is not yet measured on an RTX 3050; the cost scales with output pixels x steps (1440p Medium is about
+120 M texture reads a frame).
+
+## File overrides (`reimagined_mods`)
+
+`src/runtime_file.c`. A regular file under `LBPPC_REIMAGINED_MODS` at the same path as in the game is read instead
+of the update's or the game's (run.py sets it to `reimagined_mods` beside the data folder or beside the checkout:
+`E:\LBP3 REIMAGINED\reimagined_mods`). Only files override; a folder there never hides the game's own listing.
+Nothing on disk changes: delete the file to undo it. The log names the first 32 overrides read
+(`Reimagined mods: <game path> -> <file>`).
+
+Most LBP3 textures and materials sit inside `.farc` archives, loaded by hash: overriding one means replacing the
+archive, or a loose file where the game loads it by path. Use mods offline (a changed file can make your game differ
+from other players').
+
+## Save backups before every write
+
+`src/runtime_savebackup.c`, called from `src/runtime_savedata.c`.
+
+- Before a save directory is mounted for writing, it and its `.sce_sys` metadata are copied to
+  `<user>\savedata_autobackups\<YYYYMMDD-HHMMSS>_<user id>_<save name>\` (for a named save file,
+  `<user>\saves\<name>\savedata_autobackups\`).
+- `memory.dat` (SaveDataMemory, written in place) is copied before it is written.
+- The first write of each save in a session is always backed up; after that at most every 5 minutes per save.
+- The newest **15** of each save are kept.
+- `LBPPC_SAVE_AUTOBACKUP=0` off; `LBPPC_SAVE_AUTOBACKUP_KEEP` (1-100), `LBPPC_SAVE_AUTOBACKUP_MINUTES` (0-1440).
+
+These sit beside run.py's backups before every start (`savedata_backups`, listed by the launcher's Restore). To
+restore one of these: close the game and copy the backup's `data\` back over
+`<savedata>\<user id>\<title>\<save name>\` (and `sce_sys\` over `<save name>.sce_sys\`).
+
+The backups make a corrupted or softlocked profile recoverable; they don't change how the game writes its saves.

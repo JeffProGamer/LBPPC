@@ -47,6 +47,7 @@
 #include "lbp3_display.h"      // lbp3 (merge M-R8): monitors and exclusive modes
 #include "lbp3_drawdiff.h"     // lbp3 (merge M-R8): effect capture (F10)
 #include "lbp3_ui_style.h"     // lbp3 (merge M-R8): their menu look
+#include "lbp3_reimagined.h"   // LBP3 Reimagined: version badge, LBP fonts, sun raycast settings
 #include "lbp3_perf_stats.h"   // lbp3 (merge M-R9): their perf-stats sampler (driver VRAM, 3D engine)
 #include "lbp3_window_fit.h"   // lbp3 (merge M-R9): the Display page's window sizes that fit
 #include <cstring>
@@ -859,6 +860,53 @@ void FrameRateRows() {
 }
 
 // lbp3 (merge M-R6; their Display tab, live part): the window mode and the windowed size, applied by the window thread.
+// LBP3 Reimagined: the sun raycast pass (post_process.frag), live. It only reads the finished picture, so the game's
+// simulation, physics and level thermometer are untouched; Low / Medium / High set the ray-march samples (16/32/64).
+void SunRaycastRows() {
+    auto& r = Reimagined::Get();
+    PageSection("Sun raycast (Reimagined)");
+    Checkbox("Sun raycast", r.sun_raycast);
+    Hint("Light shafts from a sun you place, scattered through haze, and soft shadows cast away from it. "
+         "Drawn over the finished frame: no cost to the level or its thermometer.");
+    ImGui::BeginDisabled(!r.sun_raycast);
+    int quality = std::clamp(r.sun_quality.load(), 0, Reimagined::SunQualityCount - 1);
+    bool changed = false;
+    if (stitched_active) {
+        changed = MenuSheet::StepperRow("Quality", &quality, Reimagined::SunQualityNames, Reimagined::SunQualityCount);
+        last_widget_hot = MenuSheet::RowHot();
+    } else {
+        changed = ImGui::Combo("Quality", &quality, Reimagined::SunQualityNames, Reimagined::SunQualityCount);
+    }
+    Store(r.sun_quality, quality, changed);
+    Hint("Rays per pixel: Low 16, Medium 32, High 64. Lower it if the frame rate drops.");
+    Slider("Sun pitch##sun", r.sun_pitch, 0.0f, 90.0f);
+    Hint("How high the sun stands, in degrees (90: straight overhead).");
+    Slider("Sun yaw##sun", r.sun_yaw, -90.0f, 90.0f);
+    Hint("Where the sun is, left (negative) to right (positive), in degrees.");
+    Slider("Ray intensity##sun", r.sun_intensity, 0.0f, 2.0f);
+    Slider("Scatter / fog##sun", r.sun_scatter, 0.0f, 1.0f);
+    Hint("How much haze the light shafts scatter in.");
+    Slider("Shadow softness##sun", r.sun_shadow_softness, 0.0f, 1.0f);
+    Hint("0: crisp contact shadows, 1: soft and wide.");
+    ImGui::EndDisabled();
+}
+
+// LBP3 Reimagined: the top-left version badge (lbp3_reimagined.h). The game and its servers still see 1.28.
+void BadgeRows() {
+    auto& r = Reimagined::Get();
+    PageSection("LBP3 Reimagined");
+    Checkbox("Version badge", r.badge);
+    Hint("The v1.28 -> v1.30 REIMAGINED badge at the top left when the game starts. Only what is shown changes: "
+         "the game's network version stays 1.28, so Refresh and shadNet servers keep working.");
+    ImGui::BeginDisabled(!r.badge);
+    Checkbox("Keep badge on screen", r.badge_pinned);
+    Hint("After its intro the badge shrinks to a small chip instead of popping away.");
+    if (ImGui::Button("Replay badge")) {
+        Reimagined::ReplayBadge();
+    }
+    ImGui::EndDisabled();
+}
+
 void DisplayRows() {
     auto& s = BbSettings::Get();
     PageSection("Window");
@@ -947,6 +995,7 @@ void DisplayRows() {
     }
     ImGui::TextDisabled("Now: %s, shown at %u x %u", modes[std::clamp(s.display_applied.load(), 0, 2)], output_width,
                         output_height);
+    SunRaycastRows();
 }
 
 // lbp3 (merge M-R6; their FreecamRows, lbp3_freecam.h): needs their runtime hooks (LBPPC_FREECAM=1 or 60 fps).
@@ -2133,6 +2182,7 @@ void GameExtrasRows() {
     RowCheckbox(MenuRows::MuteBackground, s.mute_unfocused);
     PageSection("Menu look");
     LookRows();
+    BadgeRows();
 }
 
 // M-R13 (design decision 3): three looks in the list: LBPPC (4, the default), Blueprint (3, the blueprint sheet) and
@@ -3496,6 +3546,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     // lbp3 (merge M-R8): LittleBigPlanet 3 PC's fonts for their look (menu_style); DejaVu Sans above stays the default.
     // ImGui 1.92 renders glyphs on demand: nothing is rasterized until their look is chosen.
     Lbp3Ui::LoadFonts(io);
+    Reimagined::LoadFonts(io); // LBP3 Reimagined: Core Bandi Face and Popit for the version badge
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
         instance.ApiVersion(),
@@ -3675,7 +3726,7 @@ bool Visible() {
     return initialized && (menu_open || BbMenuRequest::Waiting() || text_entry_active || BbInvite::BoxShown() ||
                            WarningActive() ||
                            ReadoutsOn() || trophy_pending || Lbp3Record::Active() || choice_active ||
-                           BbBugReport::ToastActive());
+                           BbBugReport::ToastActive() || Reimagined::BadgeVisible());
 }
 
 // lbp3 (merge M-R8; their BeginChoice / PollChoice)
@@ -3890,6 +3941,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         ChoiceBox(); // lbp3 (merge M-R8)
     }
     BugReportToast(); // lbp3 (merge M-R8)
+    Reimagined::DrawBadge(io.DeltaTime, base_scale); // LBP3 Reimagined: the top-left version badge
     if (trophy_seconds >= 0.0f) {
         TrophyNoticeBox();
     }

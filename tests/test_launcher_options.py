@@ -84,7 +84,10 @@ class LauncherOptionsTest(unittest.TestCase):
 
     def test_defaults_are_the_games(self):
         header = (ROOT / 'gpu' / 'shim' / 'bbport_settings.h').read_text(encoding='utf-8')
+        # LBP3 Reimagined's keys live in their own module (RegisterKeys), its Values in lbp3_reimagined.h.
+        header += (ROOT / 'gpu' / 'shim' / 'lbp3_reimagined.h').read_text(encoding='utf-8')
         members = dict(re.findall(r'\{"(\w+)", &Values::(\w+)\}', SETTINGS))
+        members['reimagined_badge'] = 'badge'
         for key, _name, on in LO.COUNTER_MAIN + LO.COUNTER_MORE + LO.RECORDING + LO.REPORTS + LO.GAME_EXTRAS + \
                 LO.CONTROLS + [(k, n, o) for k, n, o, _h in LO.DEBUG]:
             member = members.get(key, key)  # mute_unfocused: Save's own line, the member's name

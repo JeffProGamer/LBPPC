@@ -19,7 +19,14 @@ public:
         u32 hdr = 0;
         u32 srgb_input = 0;
         u32 sdr_on_hdr = 0; // bbport: SDR swapchain on a display Windows runs in HDR
+        // LBP3 Reimagined: the sun raycast (post_process.frag; lbp3_reimagined.h SunPass). intensity 0: off.
+        float sun_x = 0.0f, sun_y = 0.0f;
+        float sun_intensity = 0.0f;
+        float sun_scatter = 0.0f;
+        float sun_softness = 0.0f;
+        u32 sun_samples = 0;
     };
+    static_assert(sizeof(Settings) == 40, "post_process.frag push constants");
 
     void Create(vk::Device device, vk::Format surface_format);
 

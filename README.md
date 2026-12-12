@@ -14,6 +14,13 @@ shut down.
 [Download and guide](https://lbppc.com/download) · [Discord](https://discord.gg/YqfBQCU4vc) ·
 [Release notes](docs/releases/0.2.0.md)
 
+## LBP3 Reimagined (v1.30)
+
+This copy carries **LBP3 Reimagined**, PC-only additions on top of LBPPC: an animated v1.28 -> v1.30 REIMAGINED
+badge in the LittleBigPlanet style, a live sun raycast (light shafts, haze, soft shadows; Insert > Display), file
+overrides from `reimagined_mods` without touching the game dump, and a backup of each save before the game writes
+it. The game and its servers still see version 1.28. See [docs/reimagined.md](docs/reimagined.md).
+
 ## What you get
 
 **The game, on PC**

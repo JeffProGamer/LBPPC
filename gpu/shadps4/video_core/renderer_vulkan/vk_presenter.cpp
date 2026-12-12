@@ -14,6 +14,7 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "bbport_overlay.h"
 #include "bbport_settings.h"
+#include "lbp3_reimagined.h" // LBP3 Reimagined: the sun raycast settings
 #include "lbp3_record.h" // lbp3 (merge M-R7): video recording
 #include "bbport_bug_report.h" // lbp3 (merge M-R8): the bug report's picture (opt-in)
 #include "lbp3_drawdiff.h"     // lbp3 (merge M-R8): F10 effect capture pictures
@@ -693,6 +694,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // bbport: Bloodborne is an SDR game, so with HDR on in Windows the desktop decodes the
     // swapchain as sRGB; the pass corrects that to gamma 2.2 (BB_HDR_GAMMA=0 turns it off).
     pp_settings.sdr_on_hdr = window.IsOnHdrDisplay() && EmulatorSettings.IsHdrGammaEnabled();
+    // LBP3 Reimagined: the sun raycast's settings, live from the menu (lbp3_reimagined.h).
+    {
+        const Reimagined::SunPass sun = Reimagined::CurrentSun();
+        pp_settings.sun_x = sun.dir_x;
+        pp_settings.sun_y = sun.dir_y;
+        pp_settings.sun_intensity = sun.intensity;
+        pp_settings.sun_scatter = sun.scatter;
+        pp_settings.sun_softness = sun.softness;
+        pp_settings.sun_samples = sun.samples;
+    }
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
 
     // bbport: frame generation: the frames between the previous frame and this one.

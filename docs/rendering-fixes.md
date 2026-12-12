@@ -65,3 +65,15 @@ buffer before their next use (`Rasterizer::ApplyImageReloads`). No shader- or ta
 2.4 ms of GPU time per frame at 1440p (about 166 MB of reloads); reloads skip hashing guest memory. Log:
 `Image sync in the last 30 s: ...`. Bit 62 set in `user/toggles.txt` (4611686018427387904) brings back the old
 behaviour live, for A/B tests.
+
+## LBP3 Reimagined: tools for the next one (no new bug fixed yet)
+
+No rendering bug beyond the two above has been traced to a cause yet; "some effects or materials draw wrongly in
+some levels" is still open, and needs a level that shows it and the steps above. LBP3 Reimagined
+([reimagined.md](reimagined.md)) adds two things that help:
+
+- **File overrides** (`reimagined_mods`, `src/runtime_file.c`): a changed texture, material or effect file can be
+  tried without touching the game dump: put it at the same path under `reimagined_mods`, start, compare, delete it.
+  The log names each override read.
+- **The sun raycast is one push constant away from off** (`post_process.frag`, `sun_intensity` 0): before blaming
+  the game's own lighting or shadows in a report, turn Insert > Display > Sun raycast off and check again.

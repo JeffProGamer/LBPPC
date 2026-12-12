@@ -144,6 +144,10 @@ void runtime_savedata_report(void);
 #define RUNTIME_SAVE_PARAM_SIZE 1328
 int runtime_savedata_param(int32_t user, const char *dir, void *param);
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
+/* LBP3 Reimagined (runtime_savebackup.c): a rolling backup of a save (folder or file, and its metadata folder) right
+ * before the game writes it; the newest 15 per save kept. */
+void runtime_savebackup_before_write(const char *save, const char *meta);
+unsigned runtime_savebackup_count(void);
 void runtime_thread_attach_host(const char *name);
 /* Functions Bloodborne never imported, for other games (runtime_extra.c). */
 uintptr_t runtime_extra_resolve(const char *name);

@@ -440,6 +440,18 @@ def main(argv):
     # LBP3 steps its world once per frame (30 per second), so 60 FPS comes from frame generation; its
     # camera, which frame generation needs, is recovered from the draws' matrices (lbp_camera.h).
     env.setdefault('LBPPC_LBP_CAMERA', '1')
+    # LBP3 Reimagined: runtime file overrides (textures, materials, any game file) from reimagined_mods beside the
+    # data folder or beside this checkout (E:\LBP3 REIMAGINED\reimagined_mods), read over the game and its update
+    # (src/runtime_file.c). Read only: the dump on disk is never changed.
+    for mods in (DATA / 'reimagined_mods', HERE.parent / 'reimagined_mods'):
+        if mods.is_dir():
+            env.setdefault('LBPPC_REIMAGINED_MODS', str(mods))
+            break
+    # LBP3 Reimagined: the version badge's fonts (Core Bandi Face, Popit; gpu/shim/lbp3_reimagined.cpp).
+    for fonts in (DATA / 'fonts', HERE.parent / 'Fonts' / 'LittleBigPlanet'):
+        if (fonts / 'Popit.TTF').is_file() or (fonts / 'Core Bandi Face.TTF').is_file():
+            env.setdefault('LBPPC_REIMAGINED_FONTS', str(fonts))
+            break
     # The frame rate limit (lbppc.ini frame_rate_limit, 60 by default): above 30, LittleBigPlanet 3 PC's extra frames
     # (60 fps and more; online too unless LBPPC_60FPS_ONLINE=0) with the game paced on 60 Hz vblanks
     # (scripts/frame_rate_env.py).
