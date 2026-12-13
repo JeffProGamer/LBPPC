@@ -74,6 +74,10 @@ bool SetKey(const std::string& key, const std::string& value) {
         v.sun_scatter = Clampf(value, 0.0f, 1.0f, 0.35f);
     } else if (key == "sun_follow_level") {
         v.sun_follow_level = i != 0;
+    } else if (key == "reflection_chips") {
+        v.reflection_chips = i != 0;
+    } else if (key == "reflection_strength") {
+        v.reflection_strength = Clampf(value, 0.0f, 1.0f, 0.6f);
     } else if (key == "sun_shadow_softness") {
         v.sun_shadow_softness = Clampf(value, 0.0f, 1.0f, 0.5f);
     } else {
@@ -88,10 +92,12 @@ void SaveKeys(FILE* file) {
     for (char& c : quality) c = char(std::tolower(static_cast<unsigned char>(c)));
     std::fprintf(file,
                  "reimagined_badge=%d\nreimagined_badge_stay=%d\nsun_raycast=%d\nsun_quality=%s\nsun_pitch=%.1f\n"
-                 "sun_yaw=%.1f\nsun_intensity=%.2f\nsun_scatter=%.2f\nsun_shadow_softness=%.2f\nsun_follow_level=%d\n",
+                 "sun_yaw=%.1f\nsun_intensity=%.2f\nsun_scatter=%.2f\nsun_shadow_softness=%.2f\nsun_follow_level=%d\n"
+                 "reflection_chips=%d\nreflection_strength=%.2f\n",
                  int(v.badge.load()), int(v.badge_stay.load()), int(v.sun_raycast.load()), quality.c_str(),
                  v.sun_pitch.load(), v.sun_yaw.load(), v.sun_intensity.load(), v.sun_scatter.load(),
-                 v.sun_shadow_softness.load(), int(v.sun_follow_level.load()));
+                 v.sun_shadow_softness.load(), int(v.sun_follow_level.load()), int(v.reflection_chips.load()),
+                 v.reflection_strength.load());
 }
 
 [[maybe_unused]] const bool keys_registered = (BbSettings::RegisterKeys(&SetKey, &SaveKeys), true);
@@ -708,6 +714,8 @@ bool InLevel() {
             for (const char* prefix : {"Playing", "Creating", "Playtesting", "On their"}) {
                 if (!std::strncmp(details, prefix, std::strlen(prefix))) level = true;
             }
+            // the pause menu: no rays while it is open, back as they were when it closes
+            if (std::strstr(state, "Paused")) level = false;
         } else {
             level = true; // no place known (not LBP3 1.28): the menu's switch alone decides
         }
@@ -718,7 +726,12 @@ bool InLevel() {
 // The level's tags, once a second while in a level: logged when they change (the RAYCAST / REFLECTION chips are tags
 // of a chosen colour inside a Microchip; this shows what the game holds, for mapping the colours).
 std::atomic<bool> raycast_chip{false};    // a Microchip named RAYCAST is in the loaded level
+std::mutex chip_mutex;
+float raycast_at[3] = {0, 0, 0};          // where its object is in the world (the thing it sits on, else the chip)
 std::atomic<bool> reflection_chip{false}; // one named REFLECTION
+float reflection_box[4] = {0, 0, 0, 0};   // its object's outline box in the world (x0 y0 x1 y1), chip_mutex
+float reflection_z = 0.0f;                // and depth
+float reflection_fill = 1.0f;             // how much of the box the outline fills (a circle ~0.79)
 
 // A Microchip's name, upper-cased, contains `word`.
 bool ChipNamed(const Lbp3Tag& t, const char* word) {
@@ -733,13 +746,28 @@ void WatchTags() {
     static std::string last;
     const auto now = std::chrono::steady_clock::now();
     if (now < next) return;
-    next = now + std::chrono::seconds(1);
+    next = now + std::chrono::milliseconds(250);
     Lbp3Tag tags[64];
     const int n = Lbp3Runtime::Tags(tags, 64);
     bool raycast = false, reflection = false;
     for (int i = 0; i < n; ++i) {
-        raycast = raycast || ChipNamed(tags[i], "RAYCAST");
-        reflection = reflection || ChipNamed(tags[i], "REFLECTION");
+        if (!raycast && ChipNamed(tags[i], "RAYCAST")) {
+            raycast = true;
+            std::scoped_lock lock{chip_mutex};
+            const float* at = tags[i].has_parent ? tags[i].parent_pos : tags[i].pos;
+            std::memcpy(raycast_at, at, sizeof(raycast_at));
+        }
+        if (!reflection && ChipNamed(tags[i], "REFLECTION") && tags[i].has_bounds) {
+            reflection = true;
+            std::scoped_lock lock{chip_mutex};
+            std::memcpy(reflection_box, tags[i].bounds, sizeof(reflection_box));
+            reflection_z = tags[i].parent_pos[2];
+            reflection_fill = tags[i].fill;
+        }
+    }
+    if (reflection != reflection_chip.load()) {
+        std::printf("Reimagined: REFLECTION chip %s\n", reflection ? "placed: its object has a mirror finish" : "gone");
+        std::fflush(stdout);
     }
     if (raycast != raycast_chip.exchange(raycast)) {
         std::printf("Reimagined: RAYCAST chip %s\n", raycast ? "placed: the rays are on" : "gone: the rays are off");
@@ -752,8 +780,10 @@ void WatchTags() {
         if (tags[i].kind == 33) {
             char raw[3 * 24 + 1] = "";
             for (int b = 0; b < 24; ++b) std::snprintf(raw + 3 * b, 4, "%02x ", tags[i].raw[b]);
-            std::snprintf(one, sizeof(one), " [microchip \"%s\" at %.0f,%.0f,%.0f%s; +0x68: %s]", tags[i].name,
-                          tags[i].pos[0], tags[i].pos[1], tags[i].pos[2], tags[i].has_parent ? " parent" : "", raw);
+            std::snprintf(one, sizeof(one), " [microchip \"%s\" at %.0f,%.0f,%.0f%s%s]", tags[i].name, tags[i].pos[0],
+                          tags[i].pos[1], tags[i].pos[2], tags[i].has_parent ? " parent" : "",
+                          tags[i].has_bounds ? " outline" : "");
+            (void)raw;
         } else {
             std::snprintf(one, sizeof(one), " [tag colour %d%s at %.0f,%.0f,%.0f%s]", tags[i].colour,
                           tags[i].dummy ? " dummy" : "", tags[i].pos[0], tags[i].pos[1], tags[i].pos[2],
@@ -780,12 +810,78 @@ SunPass CurrentSun() {
     // The rays are only where a creator placed them: a Microchip named RAYCAST in the level (the menu's switch allows
     // RAYCAST chips at all).
     if (!v.sun_raycast || !level || !raycast_chip) return sun;
+    // The rays come from the RAYCAST chip's object: its world position through the level's camera (view-projection,
+    // row-major) onto the screen. Without the camera yet: the level's sun, below.
+    bool from_chip = false;
+    {
+        float m[16];
+        float p[3];
+        {
+            std::scoped_lock lock{chip_mutex};
+            std::memcpy(p, raycast_at, sizeof(p));
+        }
+        if (Lbp3Runtime::Camera(m)) {
+            const float x = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
+            const float y = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+            const float w = m[12] * p[0] + m[13] * p[1] + m[14] * p[2] + m[15];
+            if (w > 1.0f) {
+                // a little smoothing (frame to frame) so a small jump of the camera or the object does not show
+                static float sx = -1.0f, sy = -1.0f;
+                const float tx = 0.5f + 0.5f * (x / w), ty = 0.5f - 0.5f * (y / w);
+                if (sx < -0.5f || std::abs(tx - sx) > 0.3f || std::abs(ty - sy) > 0.3f) { sx = tx; sy = ty; }
+                else { sx += (tx - sx) * 0.5f; sy += (ty - sy) * 0.5f; }
+                sun.dir_x = sx;
+                sun.dir_y = sy;
+                from_chip = true;
+                sun.emitter = true;
+                static auto next_log = std::chrono::steady_clock::time_point{};
+                static float logged_x = -9.0f, logged_y = -9.0f;
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= next_log && (std::abs(sun.dir_x - logged_x) > 0.05f || std::abs(sun.dir_y - logged_y) > 0.05f)) {
+                    next_log = now + std::chrono::seconds(1);
+                    logged_x = sun.dir_x;
+                    logged_y = sun.dir_y;
+                    std::printf("Reimagined: RAYCAST source on screen at %.2f, %.2f (object %.0f,%.0f,%.0f)\n", sun.dir_x,
+                                sun.dir_y, p[0], p[1], p[2]);
+                    std::fflush(stdout);
+                }
+            }
+        }
+        // No position this frame: the last one for half a second; then no rays at all. A RAYCAST chip's light is its
+        // object's, never the level's sun (that fallback drew a second sunburst in a corner).
+        static float last_x = 0.0f, last_y = 0.0f;
+        static auto last_at = std::chrono::steady_clock::time_point{};
+        const auto now_frame = std::chrono::steady_clock::now();
+        if (from_chip) {
+            last_x = sun.dir_x;
+            last_y = sun.dir_y;
+            last_at = now_frame;
+        } else if (now_frame - last_at < std::chrono::milliseconds(500)) {
+            sun.dir_x = last_x;
+            sun.dir_y = last_y;
+            sun.emitter = true;
+            from_chip = true;
+        }
+        static bool told = false;
+        if (from_chip != told) {
+            told = from_chip;
+            std::printf("Reimagined: RAYCAST rays %s\n", from_chip ? "come from the chip's object (camera found)"
+                                                                     : "wait for the camera (none drawn)");
+            std::fflush(stdout);
+        }
+        if (!from_chip) {
+            sun.intensity = 0.0f;
+            return sun;
+        }
+    }
     // Pitch 90 puts the sun straight up (above the top edge); yaw swings it left / right. A low sun sits near the
     // horizon in the middle of the picture, as the game's side-on camera sees it.
     const float pitch = std::clamp(v.sun_pitch.load(), 0.0f, 90.0f) * Pi / 180.0f;
     const float yaw = std::clamp(v.sun_yaw.load(), -90.0f, 90.0f) * Pi / 180.0f;
-    sun.dir_x = 0.5f + std::sin(yaw) * 0.75f;
-    sun.dir_y = 0.55f - std::sin(pitch) * 0.85f;
+    if (!from_chip) { // the menu's sun only when the light is not a RAYCAST chip's object (it overwrote the chip's)
+        sun.dir_x = 0.5f + std::sin(yaw) * 0.75f;
+        sun.dir_y = 0.55f - std::sin(pitch) * 0.85f;
+    }
     sun.intensity = std::clamp(v.sun_intensity.load(), 0.0f, 2.0f);
     sun.scatter = std::clamp(v.sun_scatter.load(), 0.0f, 1.0f);
     sun.softness = std::clamp(v.sun_shadow_softness.load(), 0.0f, 1.0f);
@@ -814,7 +910,7 @@ SunPass CurrentSun() {
         // A distant sun seen from LBP's side-on camera: its direction's x is left / right, y up / down.
         const float x = env.sun_position[0], y = env.sun_position[1], z = env.sun_position[2];
         const float len = std::sqrt(x * x + y * y + z * z);
-        if (len > 1e-3f) {
+        if (len > 1e-3f && !from_chip) {
             sun.dir_x = 0.5f + (x / len) * 0.75f;
             sun.dir_y = 0.55f - (y / len) * 0.85f;
         }
@@ -831,6 +927,66 @@ SunPass CurrentSun() {
         sun.scatter = std::clamp(sun.scatter + 0.6f * std::clamp(env.fog, 0.0f, 1.0f), 0.0f, 1.0f);
     }
     return sun;
+}
+
+// A general 4x4 inverse (row-major); false when singular.
+static bool Invert4(const float* m, float* out) {
+    float inv[16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    const float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (std::abs(det) < 1e-12f) return false;
+    for (int i = 0; i < 16; ++i) out[i] = inv[i] / det;
+    return true;
+}
+
+ReflectionPass CurrentReflection() {
+    const Values& v = Get();
+    ReflectionPass r;
+    if (!v.reflection_chips || !InLevel() || !reflection_chip) return r;
+    float box[4], z, fill;
+    {
+        std::scoped_lock lock{chip_mutex};
+        std::memcpy(box, reflection_box, sizeof(box));
+        z = reflection_z;
+        fill = reflection_fill;
+    }
+    float m[16];
+    if (!Lbp3Runtime::Camera(m)) return r;
+    // the box's four corners through the camera; the screen box around them
+    float u0 = 2.0f, v0 = 2.0f, u1 = -1.0f, v1 = -1.0f;
+    for (int c = 0; c < 4; ++c) {
+        const float x = box[c & 1 ? 2 : 0], y = box[c & 2 ? 3 : 1];
+        const float cx = m[0] * x + m[1] * y + m[2] * z + m[3];
+        const float cy = m[4] * x + m[5] * y + m[6] * z + m[7];
+        const float w = m[12] * x + m[13] * y + m[14] * z + m[15];
+        if (w <= 1.0f) return r;
+        const float u = 0.5f + 0.5f * (cx / w), vv = 0.5f - 0.5f * (cy / w);
+        u0 = std::min(u0, u); u1 = std::max(u1, u);
+        v0 = std::min(v0, vv); v1 = std::max(v1, vv);
+    }
+    if (u1 <= 0.0f || v1 <= 0.0f || u0 >= 1.0f || v0 >= 1.0f) return r; // off screen
+    r.x0 = u0; r.y0 = v0; r.x1 = u1; r.y1 = v1;
+    r.strength = std::clamp(v.reflection_strength.load(), 0.0f, 1.0f);
+    r.round = fill < 0.88f;
+    r.plane_z = z;
+    std::memcpy(r.vp, m, sizeof(m));
+    r.has_camera = Invert4(m, r.inv_vp);
+    return r;
 }
 
 } // namespace Reimagined

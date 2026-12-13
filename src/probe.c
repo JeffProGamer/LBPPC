@@ -3494,7 +3494,8 @@ int main(int argc, char **argv) {
         /* The in-game menu's Players / Trophies / Recording pages (merge M-R7). */
         static const Lbp3RuntimeServices services={runtime_trophy_count,runtime_trophy_get,runtime_pad_player,
                                                    runtime_file_user_dir,runtime_lbp3_place,
-                                                   runtime_lbp3_environment,runtime_lbp3_tags};
+                                                   runtime_lbp3_environment,runtime_lbp3_tags,
+                                                   runtime_lbp3_camera};
         lbp3gpu_set_runtime(&services);
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,bbgpu_symbol_count());
     }

@@ -893,6 +893,13 @@ void SunRaycastRows() {
     Slider("Shadow softness##sun", r.sun_shadow_softness, 0.0f, 1.0f);
     Hint("0: crisp contact shadows, 1: soft and wide.");
     ImGui::EndDisabled();
+    PageSection("REFLECTION chips (Reimagined)");
+    Checkbox("REFLECTION chips", r.reflection_chips);
+    Hint("A Microchip named REFLECTION gives the object it sits on a mirror finish: the scene above reflected in its "
+         "face. Drawn over the finished frame.");
+    ImGui::BeginDisabled(!r.reflection_chips);
+    Slider("Reflection strength##refl", r.reflection_strength, 0.0f, 1.0f);
+    ImGui::EndDisabled();
 }
 
 // LBP3 Reimagined: the top-left version badge (lbp3_reimagined.h). The game and its servers still see 1.28.

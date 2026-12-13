@@ -7,6 +7,7 @@
 #include "core/emulator_settings.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/post_process_frag.h"
+#include "video_core/host_shaders/post_process_ssr_frag.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -15,7 +16,9 @@
 
 namespace Vulkan::HostPasses {
 
-void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format) {
+void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format, bool ssr) {
+    has_ssr = ssr;
+    push_size = ssr ? u32(sizeof(Settings)) : BaseSettingsSize;
     boost::container::static_vector<vk::DescriptorSetLayoutBinding, 2> bindings{
         {
             .binding = 0,
@@ -24,6 +27,14 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
             .stageFlags = vk::ShaderStageFlagBits::eFragment,
         },
     };
+    if (ssr) { // LBP3 Reimagined: the scene depth
+        bindings.push_back({
+            .binding = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eFragment,
+        });
+    }
 
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci{
         .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
@@ -37,14 +48,14 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     const vk::PushConstantRange push_constants{
         .stageFlags = vk::ShaderStageFlagBits::eFragment,
         .offset = 0,
-        .size = sizeof(Settings),
+        .size = push_size,
     };
 
     const auto& vs_module = CompileSPV(FS_TRI_VERT, device);
     ASSERT(vs_module);
     SetObjectName(device, vs_module, "fs_tri.vert");
 
-    const auto& fs_module = CompileSPV(POST_PROCESS_FRAG, device);
+    const auto& fs_module = CompileSPV(ssr ? POST_PROCESS_SSR_FRAG : POST_PROCESS_FRAG, device);
     ASSERT(fs_module);
     SetObjectName(device, fs_module, "post_process.frag");
 
@@ -182,7 +193,8 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
 }
 
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
-                                vk::Extent2D input_size, Frame& frame, Settings settings) {
+                                vk::Extent2D input_size, Frame& frame, Settings settings,
+                                vk::ImageView depth) {
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
         cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
             .pLabelName = "Host/Post processing",
@@ -220,7 +232,16 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
     };
 
-    const std::array set_writes{
+    // LBP3 Reimagined: the scene depth (General), or the input again while there is none (SSR then off)
+    if (!depth) {
+        settings.refl_ssr = 0.0f;
+    }
+    vk::DescriptorImageInfo depth_info{
+        .sampler = *sampler,
+        .imageView = depth ? depth : input,
+        .imageLayout = depth ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    boost::container::static_vector<vk::WriteDescriptorSet, 2> set_writes{
         vk::WriteDescriptorSet{
             .dstSet = VK_NULL_HANDLE,
             .dstBinding = 0,
@@ -230,6 +251,16 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
             .pImageInfo = &image_info,
         },
     };
+    if (has_ssr) {
+        set_writes.push_back(vk::WriteDescriptorSet{
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .pImageInfo = &depth_info,
+        });
+    }
 
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
 
@@ -250,9 +281,9 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                              },
                          });
 
-    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0, set_writes);
-    cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(Settings),
-                         &settings);
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0,
+                                vk::ArrayProxy<const vk::WriteDescriptorSet>(u32(set_writes.size()), set_writes.data()));
+    cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0, push_size, &settings);
 
     cmdbuf.beginRendering(rendering_info);
     cmdbuf.draw(3, 1, 0, 0);

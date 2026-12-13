@@ -149,6 +149,11 @@ typedef struct Lbp3Tag {
     float pos[3];    /* the tag's thing, world */
     float parent_pos[3]; /* its parent thing's, world (0 when it has none) */
     int has_parent;
+    /* the parent thing's outline (its shape's world polygon: shape part +0x130 data, +0x138 count, x y z w points):
+     * box in the world (x min, y min, x max, y max), how much of the box it fills (a circle ~0.79, a box 1) */
+    float bounds[4];
+    float fill;
+    int has_bounds;
 } Lbp3Tag;
 typedef struct Lbp3RuntimeServices {
     int (*trophy_count)(char *title, uint64_t title_size);  /* src/runtime_trophies.c (trophy_info.h) */
@@ -162,6 +167,8 @@ typedef struct Lbp3RuntimeServices {
     int (*environment)(Lbp3Environment *out);
     /* LBP3 Reimagined: up to `max` tags of the loaded level; returns how many were written. Any thread. */
     int (*tags)(Lbp3Tag *out, int max);
+    /* LBP3 Reimagined: the level's view-projection, row-major (clip = m * (x, y, z, 1)); 0 while not known. */
+    int (*camera)(float out[16]);
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */

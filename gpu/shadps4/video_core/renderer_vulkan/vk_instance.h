@@ -406,6 +406,11 @@ public:
         return properties.pipelineCacheUUID;
     }
 
+    /// LBP3 Reimagined: the push constant block's size limit (the SSR post-process variant needs 224 bytes)
+    u32 MaxPushConstantsSize() const {
+        return properties.limits.maxPushConstantsSize;
+    }
+
     /// Returns the minimum required alignment for uniforms
     vk::DeviceSize UniformMinAlignment() const {
         return properties.limits.minUniformBufferOffsetAlignment;

@@ -93,6 +93,11 @@ public:
     /// decoding of `format` (the game's display pass draws the UI target into the display
     /// buffer). Null when there is none.
     vk::ImageView Hudless(vk::Format format, vk::Extent2D& size);
+    /// LBP3 Reimagined: this frame's scene depth copy (R32F, General layout, render size) for the post-process pass's
+    /// screen-space reflections, or null when none was captured this frame.
+    vk::ImageView SceneDepth() const {
+        return captured && depth_view ? *depth_view : vk::ImageView{};
+    }
 
     /// The frame was composed into `color` (ColorFormat, General layout, `width` x `height`):
     /// records the generated frames into `outputs` (storage and transfer source, oldest first,

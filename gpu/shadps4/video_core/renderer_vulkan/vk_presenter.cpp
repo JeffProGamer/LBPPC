@@ -181,7 +181,12 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
     // bbport: frames are composed in RGBA8 (what frame generation reads and writes) and
     // blitted into the swapchain's format.
-    pp_pass.Create(device, FrameGenerator::ColorFormat);
+    // LBP3 Reimagined: the variant with screen-space reflections where the device allows its 224-byte push constants
+    pp_pass.Create(device, FrameGenerator::ColorFormat,
+                   instance.MaxPushConstantsSize() >= sizeof(HostPasses::PostProcessingPass::Settings));
+    std::printf("Reimagined: REFLECTION screen-space reflections %s (push constants up to %u bytes)\n",
+                pp_pass.HasSsr() ? "available" : "not available, the simple mirror instead",
+                instance.MaxPushConstantsSize());
     // bbport: the overlay draws over every presented image, generated ones included: its
     // vertex buffers must not be reused while one of them is still drawn.
     BbOverlay::Init(instance, swapchain.GetSurfaceFormat().format,
@@ -706,8 +711,21 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         pp_settings.sun_tint_r = sun.tint_r;
         pp_settings.sun_tint_g = sun.tint_g;
         pp_settings.sun_tint_b = sun.tint_b;
+        pp_settings.sun_mode = sun.emitter ? 1.0f : 0.0f;
+        const Reimagined::ReflectionPass refl = Reimagined::CurrentReflection();
+        pp_settings.refl_x0 = refl.x0;
+        pp_settings.refl_y0 = refl.y0;
+        pp_settings.refl_x1 = refl.x1;
+        pp_settings.refl_y1 = refl.y1;
+        pp_settings.refl_strength = refl.strength;
+        pp_settings.refl_round = refl.round ? 1.0f : 0.0f;
+        pp_settings.refl_plane_z = refl.plane_z;
+        pp_settings.refl_ssr = refl.has_camera && pp_pass.HasSsr() ? 1.0f : 0.0f;
+        std::memcpy(pp_settings.vp, refl.vp, sizeof(pp_settings.vp));
+        std::memcpy(pp_settings.inv_vp, refl.inv_vp, sizeof(pp_settings.inv_vp));
     }
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings,
+                   frame_generator ? frame_generator->SceneDepth() : vk::ImageView{});
 
     // bbport: frame generation: the frames between the previous frame and this one.
     frame->generated_count = 0;
@@ -751,7 +769,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             const auto scaled = fsr_pass.Render(cmdbuf, source, hudless_size,
                                                 {frame->width, frame->height}, fsr_settings,
                                                 frame->is_hdr);
-            pp_pass.Render(cmdbuf, scaled, hudless_size, hudless_target, pp_settings);
+            pp_pass.Render(cmdbuf, scaled, hudless_size, hudless_target, pp_settings,
+                           frame_generator->SceneDepth());
             hudless = hudless_target.image;
             hudless_view = hudless_target.image_view;
         }

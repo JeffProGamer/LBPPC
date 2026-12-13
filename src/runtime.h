@@ -120,6 +120,8 @@ int runtime_lbp3_environment(struct Lbp3Environment *out);
 struct Lbp3Tag;
 /* LBP3 Reimagined: the loaded level's tags (gpu/lbp3gpu.h); returns how many were written. */
 int runtime_lbp3_tags(struct Lbp3Tag *out, int max);
+/* LBP3 Reimagined: the level's view-projection (row-major: clip = m * (x, y, z, 1)); 0 while it is not known. */
+int runtime_lbp3_camera(float out[16]);
 /* LittleBigPlanet 3 PC's Discord status from the game (runtime_discord.c, merge X2). */
 void runtime_discord_start(void);
 int runtime_lbp3_report_context(char *out, size_t size);

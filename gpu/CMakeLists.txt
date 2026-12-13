@@ -123,6 +123,9 @@ add_host_shader(fs_tri.vert fs_tri_vert)
 add_host_shader(fsr.comp fsr_easu_comp SAMPLE_EASU=1)
 add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
 add_host_shader(post_process.frag post_process_frag)
+# LBP3 Reimagined: the same pass with screen-space reflections for REFLECTION chips (224-byte push constants, used
+# where the device allows them: PostProcessingPass::Create)
+add_host_shader(post_process.frag post_process_ssr_frag REIMAGINED_SSR=1)
 add_host_shader(camera_motion.comp camera_motion_comp)
 add_host_shader(upscale_merge.comp upscale_merge_comp)
 # lbppc (M-R13): LBP3's RGBA8 scene colour (native AA) and the F108 super-resolution compose.

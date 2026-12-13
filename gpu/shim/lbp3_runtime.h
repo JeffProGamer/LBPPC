@@ -39,6 +39,11 @@ inline int Tags(Lbp3Tag* out, int max) {
     const auto* s = Services();
     return s && s->tags ? s->tags(out, max) : 0;
 }
+/// LBP3 Reimagined: the level's view-projection (row-major); false while it is not known.
+inline bool Camera(float out[16]) {
+    const auto* s = Services();
+    return s && s->camera && s->camera(out) != 0;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

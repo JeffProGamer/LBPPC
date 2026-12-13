@@ -36,6 +36,10 @@ struct Values {
     std::atomic<float> sun_shadow_softness{0.5f};
     /// Follow the loaded level: its sun's direction and colour, and its Global Lighting (Global Lighting Switch).
     std::atomic<bool> sun_follow_level{true};
+    /// REFLECTION chips: a Microchip named REFLECTION gives its object a mirror finish (lbppc.ini reflection_chips,
+    /// reflection_strength 0..1).
+    std::atomic<bool> reflection_chips{true};
+    std::atomic<float> reflection_strength{0.6f};
 };
 Values& Get();
 
@@ -62,9 +66,24 @@ struct SunPass {
     float softness = 0.0f;
     unsigned samples = 0;
     float tint_r = 1.0f, tint_g = 0.86f, tint_b = 0.62f; ///< the light's colour (the level's SunColor when followed)
+    bool emitter = false; ///< the source is a RAYCAST chip's object on screen: drawn as a light of its own
 };
 /// The pass's values: the menu's, or (sun_follow_level, a level loaded) the level's own sun direction and colour, its
 /// strength and haze following the level's live Global Lighting (what a Global Lighting Switch changes).
 SunPass CurrentSun();
+
+/// The REFLECTION pass's push constants (post_process.frag mirror_finish): where a REFLECTION chip's object is on
+/// screen (uv box), how strong, and whether its outline is round (an ellipse) or boxy. strength 0: off.
+struct ReflectionPass {
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+    float strength = 0.0f;
+    bool round = false;
+    // for screen-space reflections: the mirror's front plane (world z), the camera (row-major view-projection) and its
+    // inverse; has_camera false: the pass falls back to mirroring the picture above the object
+    float plane_z = 0.0f;
+    float vp[16]{}, inv_vp[16]{};
+    bool has_camera = false;
+};
+ReflectionPass CurrentReflection();
 
 } // namespace Reimagined

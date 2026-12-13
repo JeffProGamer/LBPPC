@@ -12709,7 +12709,7 @@ int runtime_lbp3_environment(struct Lbp3Environment *out) {
  * parts: presence mask +0x18 (bit = part type), table +0x50 indexed by part type (PWorld is table[2], world_of);
  * PSwitchKey is part 26 (the part names' order in the image). Each part's +0x8 points back at its thing, which is
  * checked. CThing +0x88 Parent. PPos +0x60 WorldPosition (4x4, translation +0x30). Any thread. */
-enum { PART_SWITCH_KEY = 26, PART_MICROCHIP = 17 }; /* 17: what a placed Microchip carries (the image's name order said 33) */
+enum { PART_SWITCH_KEY = 26, PART_MICROCHIP = 33 }; /* the image's part-name order (a placed Microchip carries 33) */
 /* Text at a (UTF-16 or bytes): printable ASCII up to 39 characters; 0 when it is not text. */
 static int chip_text(uint64_t a, char *out) {
     if (!a || !mem_readable(a, 80)) return 0;
@@ -12736,45 +12736,53 @@ static int tag_ppos_pos(uint64_t thing, float out[3]) {
  * searched for in every committed readable page of the process, as bytes and as UTF-16; for each hit (up to 16), the
  * 8-byte values pointing into [hit - 0x40, hit] are searched for too (up to 8 each): which structure holds the text.
  * <file> is deleted afterwards. Run from runtime_lbp3_tags (once a second). */
-static void find_text_poll(void) {
-    static const char *path = (const char *)1;
-    if (path == (const char *)1) path = getenv("LBPPC_FIND_TEXT");
-    if (!path || !*path) return;
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
-    char word[64] = "";
-    if (!fgets(word, sizeof(word), f)) word[0] = 0;
-    fclose(f);
-    remove(path);
-    size_t len = strlen(word);
-    while (len && (word[len - 1] == '\n' || word[len - 1] == '\r' || word[len - 1] == ' ')) word[--len] = 0;
-    if (len < 3) return;
+static char find_word[64];
+static volatile int find_running;
+/* The search itself, on its own thread (the game keeps running). Only the PS4 range (64 GiB and up, where the game's
+ * heap and the level's things live) and only cached readable pages: graphics memory mapped write-combined is very slow
+ * to read (a whole-process search froze the game for minutes). */
+static void *find_text_thread(void *arg) {
+    (void)arg;
+    const char *word = find_word;
+    const size_t len = strlen(word);
     unsigned char wide[128];
     for (size_t i = 0; i < len; ++i) { wide[2 * i] = (unsigned char)word[i]; wide[2 * i + 1] = 0; }
     uint64_t hits[16];
     int hit_count = 0;
     MEMORY_BASIC_INFORMATION mbi;
-    printf("Reimagined: find \"%s\": searching\n", word);
-    for (int pass = 0; pass < 2; ++pass) { /* pass 0: the text; pass 1: pointers to the hits */
+    const uint64_t lo = 0x1000000000ull, hi = 0x10000000000ull;
+    printf("Reimagined: find \"%s\": searching 64 GiB .. 1 TiB in the background\n", word);
+    fflush(stdout);
+    for (int pass = 0; pass < 2; ++pass) {
         int ptr_found[16] = {0};
-        for (uint8_t *a = NULL; VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi); a = (uint8_t *)mbi.BaseAddress + mbi.RegionSize) {
-            if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+        uint64_t scanned = 0, next_report = 1ull << 30;
+        for (uint8_t *a = (uint8_t *)(uintptr_t)lo; (uint64_t)(uintptr_t)a < hi && VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi);
+             a = (uint8_t *)mbi.BaseAddress + mbi.RegionSize) {
+            if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_NOCACHE | PAGE_WRITECOMBINE)) ||
                 !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)))
                 continue;
             const uint8_t *base = (const uint8_t *)mbi.BaseAddress;
             const size_t size = mbi.RegionSize;
+            scanned += size;
+            if (scanned >= next_report) {
+                printf("Reimagined: find   pass %d: %llu MiB searched\n", pass + 1, (unsigned long long)(scanned >> 20));
+                fflush(stdout);
+                next_report += 1ull << 30;
+            }
             if (pass == 0) {
                 for (size_t i = 0; i + 2 * len <= size && hit_count < 16; ++i) {
                     if (base[i] != (uint8_t)word[0]) continue;
                     const int narrow = !memcmp(base + i, word, len);
-                    const int is_wide = !narrow && i + 2 * len <= size && !memcmp(base + i, wide, 2 * len);
+                    const int is_wide = !narrow && !memcmp(base + i, wide, 2 * len);
                     if (!narrow && !is_wide) continue;
                     hits[hit_count++] = (uint64_t)(uintptr_t)(base + i);
                     printf("Reimagined: find   %s at %llx\n", narrow ? "text" : "utf16", (unsigned long long)(uintptr_t)(base + i));
+                    fflush(stdout);
                 }
             } else {
                 for (size_t i = 0; i + 8 <= size; i += 8) {
                     const uint64_t v = *(const uint64_t *)(base + i);
+                    if (v < lo || v >= hi) continue;
                     for (int h = 0; h < hit_count; ++h)
                         if (v <= hits[h] && v + 0x40 >= hits[h] && ptr_found[h] < 8) {
                             ++ptr_found[h];
@@ -12789,22 +12797,295 @@ static void find_text_poll(void) {
     }
     printf("Reimagined: find done (%d hits)\n", hit_count);
     fflush(stdout);
+    find_running = 0;
+    return NULL;
 }
-/* A thing's part of type `bit`: the parts it has (mask +0x18) are held in its own slots from +0x38 on, in bit order
- * (a placed Microchip, bits 3 4 5 17 29: +0x38 +0x40 +0x58 +0x60 +0x68; +0x48 / +0x50 are other fields): the
- * pointers that point back at the thing, taken in address order, the n-th being the part of the n-th set bit. */
-static uint64_t thing_part(uint64_t thing, int bit) {
-    if (!thing || !mem_readable(thing, 0x140)) return 0;
-    const uint64_t mask = RD64(thing + 0x18);
-    if (!((mask >> bit) & 1)) return 0;
-    const int rank = __builtin_popcountll(mask & ((1ull << bit) - 1));
-    int seen = 0;
-    for (int s = 0x38; s < 0x140; s += 8) {
-        const uint64_t c = RD64(thing + (uint64_t)s);
-        if (!c || (c & 7) || !mem_readable(c, 0x10) || RD64(c + 8) != thing) continue;
-        if (seen++ == rank) return c;
+/* LBP3 Reimagined diagnostics: LBPPC_FIND_CAMERA=<file>. When <file> exists: the game's view-projection is searched
+ * for in the PS4 range (64 GiB .. 1 TiB, cached readable pages, a thread of its own). A camera matrix has the shape the
+ * frame camera's decomposition (gpu/.../lbp_camera.cpp) expects of every draw's WVP: one row (or column, transposed) a
+ * unit forward vector, two more the right and up vectors scaled by the field of view and at right angles to it. The
+ * true view-projection also puts player 1 (PWorld +0x120 PYellowHead list -> yh+0x8 thing -> +0x40 PPos, world +0x60)
+ * in front of the camera and on screen. Up to 32 candidates are logged with where they put the player. */
+static float cam_player[3];
+static volatile int cam_running;
+static volatile int cam_logging = 1;  /* the file trigger logs every candidate; the automatic search does not */
+/* the view-projections found: several copies live in memory (the game's and its per-frame ones), row- or column-major;
+ * each call uses the first that still looks like the camera */
+enum { CAM_MAX = 24 };
+static volatile uint64_t cam_list[CAM_MAX];
+static volatile int cam_transposed[CAM_MAX];
+static volatile int cam_count;
+static int cam_project(const float *m, int transposed, const float p[3], float out[3]) {
+#define CM(r, c) (transposed ? m[(c) * 4 + (r)] : m[(r) * 4 + (c)])
+    float row[4][4];
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) row[r][c] = CM(r, c);
+#undef CM
+    const float fl = row[3][0] * row[3][0] + row[3][1] * row[3][1] + row[3][2] * row[3][2];
+    if (!(fl > 0.996f && fl < 1.004f)) return 0;
+    float n[2];
+    for (int r = 0; r < 2; ++r) {
+        n[r] = sqrtf(row[r][0] * row[r][0] + row[r][1] * row[r][1] + row[r][2] * row[r][2]);
+        if (!(n[r] > 0.3f && n[r] < 10.0f)) return 0;
+        const float d = row[r][0] * row[3][0] + row[r][1] * row[3][1] + row[r][2] * row[3][2];
+        if (fabsf(d) > 0.05f * n[r]) return 0;
+    }
+    /* a projection's x and y scales differ by the screen's shape (16:9: 1.78); a plain rotation's are both 1 */
+    const float aspect = n[1] / n[0];
+    if (!(aspect > 1.2f && aspect < 2.6f)) return 0;
+    float clip[4];
+    for (int r = 0; r < 4; ++r) clip[r] = row[r][0] * p[0] + row[r][1] * p[1] + row[r][2] * p[2] + row[r][3];
+    if (!(clip[3] > 100.0f && clip[3] < 20000.0f)) return 0;
+    out[0] = clip[0] / clip[3]; out[1] = clip[1] / clip[3]; out[2] = clip[3];
+    return fabsf(out[0]) < 1.0f && fabsf(out[1]) < 1.0f;
+}
+/* A camera's shape alone (rows: x and y scaled by the field of view at 16:9-ish, at right angles to a unit forward):
+ * enough to keep a camera already chosen while player 1 is off screen (in Create the camera follows the cursor). */
+static int cam_shape(const float *m, int transposed) {
+    float row[4][4];
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) row[r][c] = transposed ? m[c * 4 + r] : m[r * 4 + c];
+    for (int i = 0; i < 16; ++i) if (!(m[i] == m[i]) || fabsf(m[i]) > 1e7f) return 0;
+    const float fl = row[3][0] * row[3][0] + row[3][1] * row[3][1] + row[3][2] * row[3][2];
+    if (!(fl > 0.996f && fl < 1.004f)) return 0;
+    float n[2];
+    for (int r = 0; r < 2; ++r) {
+        n[r] = sqrtf(row[r][0] * row[r][0] + row[r][1] * row[r][1] + row[r][2] * row[r][2]);
+        if (!(n[r] > 0.3f && n[r] < 10.0f)) return 0;
+        if (fabsf(row[r][0] * row[3][0] + row[r][1] * row[3][1] + row[r][2] * row[3][2]) > 0.05f * n[r]) return 0;
+    }
+    const float aspect = n[1] / n[0];
+    return aspect > 1.5f && aspect < 2.1f;
+}
+/* Where a view-projection's camera is in the world: the point where its x, y and w rows are all zero (rows 0, 1, 3:
+ * r . c + t = 0), solved with Cramer's rule. 0 when the rows are degenerate. */
+static int cam_center(const float *rows, float c[3]) {
+    const float a[3][3] = {{rows[0], rows[1], rows[2]}, {rows[4], rows[5], rows[6]}, {rows[12], rows[13], rows[14]}};
+    const float b[3] = {-rows[3], -rows[7], -rows[15]};
+    const float det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+                      a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (fabsf(det) < 1e-6f) return 0;
+    for (int k = 0; k < 3; ++k) {
+        float m[3][3];
+        for (int r = 0; r < 3; ++r) for (int col = 0; col < 3; ++col) m[r][col] = col == k ? b[r] : a[r][col];
+        c[k] = (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])) / det;
+    }
+    return 1;
+}
+static void *find_camera_thread(void *arg) {
+    (void)arg;
+    MEMORY_BASIC_INFORMATION mbi;
+    const uint64_t lo = 0x1000000000ull, hi = 0x10000000000ull;
+    int found = 0;
+    printf("Reimagined: camera search: player at %.0f,%.0f,%.0f\n", cam_player[0], cam_player[1], cam_player[2]);
+    fflush(stdout);
+    for (uint8_t *a = (uint8_t *)(uintptr_t)lo; (uint64_t)(uintptr_t)a < hi && found < 64 &&
+         VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi); a = (uint8_t *)mbi.BaseAddress + mbi.RegionSize) {
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_NOCACHE | PAGE_WRITECOMBINE)) ||
+            !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)))
+            continue;
+        const uint8_t *base = (const uint8_t *)mbi.BaseAddress;
+        for (size_t i = 0; i + 64 <= mbi.RegionSize && found < 64; i += 16) {
+            const float *m = (const float *)(base + i);
+            for (int t = 0; t < 2; ++t) {
+                float ndc[3];
+                if (cam_project(m, t, cam_player, ndc)) {
+                    ++found;
+                    if (cam_count < CAM_MAX) { /* a 16:9-ish matrix that projects the player: kept (found 0x104e6cc5c0, ...) */
+                        cam_list[cam_count] = (uint64_t)(uintptr_t)m;
+                        cam_transposed[cam_count] = t;
+                        ++cam_count;
+                    }
+                    if (cam_logging) printf("Reimagined: camera candidate %llx%s: player at ndc %.3f,%.3f depth %.0f; m %g %g %g %g / %g %g %g %g / %g %g %g %g / %g %g %g %g\n",
+                           (unsigned long long)(uintptr_t)m, t ? " (columns)" : "", ndc[0], ndc[1], ndc[2],
+                           m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+                }
+            }
+        }
+    }
+    printf("Reimagined: camera search done (%d candidates, %d kept)\n", found, cam_count);
+    fflush(stdout);
+    cam_running = 0;
+    return NULL;
+}
+/* Player 1's world position (0 when there is none). */
+static int player_world(uint64_t world, float out[3]) {
+    if (!world || !mem_readable(world + 0x120, 0x10)) return 0;
+    const uint64_t list = RD64(world + 0x120);
+    const uint32_t count = RD32(world + 0x128);
+    if (!list || !count || count > 8 || !mem_readable(list, 8ull * count)) return 0;
+    const uint64_t yh = RD64(list);
+    if (!yh || !mem_readable(yh, 0x18)) return 0;
+    const uint64_t thing = RD64(yh + 8);
+    return tag_ppos_pos(thing, out);
+}
+static void find_camera_poll(uint64_t world) {
+    static const char *path = (const char *)1;
+    if (path == (const char *)1) path = getenv("LBPPC_FIND_CAMERA");
+    if (!path || !*path || cam_running) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fclose(f);
+    remove(path);
+    cam_logging = 1;
+    cam_count = 0;
+    if (!player_world(world, cam_player)) {
+        printf("Reimagined: camera search: no player found\n");
+        fflush(stdout);
+        return;
+    }
+    cam_running = 1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, find_camera_thread, NULL) == 0) pthread_detach(thread);
+    else cam_running = 0;
+}
+/* LBP3 Reimagined: the level's view-projection for the RAYCAST chips (gpu/lbp3gpu.h camera): the cached matrix while it
+ * still has a camera's shape and puts player 1 in front of it; otherwise a background search (at most every 10 s). */
+int runtime_lbp3_camera(float out[16]) {
+    if (!place_g) return 0;
+    const uintptr_t game_at = (uintptr_t)(place_g + D_GAME);
+    const uint64_t game = mem_readable((uint64_t)game_at, 8) ? RD64(game_at) : 0;
+    if (!game || !mem_readable(game + 0x70, 8)) return 0;
+    const uint64_t level = RD64(game + 0x70);
+    if (!level || !mem_readable(level + 0x40, 0x30) || (RD8(level + 0x45) & 0xfe) != 4) return 0;
+    const uint64_t world = world_of(game);
+    float player[3];
+    if (!player_world(world, player)) return 0;
+    float ndc[3];
+    static time_t last_valid;
+    const time_t now = time(NULL);
+    const int count = cam_running ? 0 : cam_count; /* the list is being refilled while a search runs */
+    /* Several cameras pass (the game's, and others it keeps: shadows, other viewports): the one taken is the game's
+     * view, the most 16:9 that puts player 1 nearest the middle; the one used last stays while it is about as good. */
+    static int chosen = -1;
+    static float held[16];
+    static struct timespec held_at;
+    /* the camera chosen stays while it keeps a camera's shape (player 1 may be off screen) */
+    if (chosen >= 0 && chosen < count && cam_list[chosen] && mem_readable(cam_list[chosen], 64)) {
+        float m[16];
+        memcpy(m, (const void *)(uintptr_t)cam_list[chosen], sizeof(m));
+        float rows[16], centre[3];
+        if (cam_transposed[chosen])
+            for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) rows[r * 4 + c] = m[c * 4 + r];
+        else memcpy(rows, m, sizeof(rows));
+        /* the game's camera follows the player (or, in Create, the cursor near them): a camera far away is another one
+         * the game keeps (a HUD element's, the Create thermometer's) */
+        if (cam_shape(m, cam_transposed[chosen]) && cam_center(rows, centre) &&
+            fabsf(centre[0] - player[0]) < 6000.0f && fabsf(centre[1] - player[1]) < 6000.0f) {
+            memcpy(out, rows, sizeof(rows));
+            memcpy(held, out, sizeof(held));
+            clock_gettime(CLOCK_MONOTONIC, &held_at);
+            last_valid = now;
+            return 1;
+        }
+    }
+    int best = -1;
+    float best_score = 1e9f, chosen_score = 1e9f;
+    for (int i = 0; i < count; ++i) {
+        const uint64_t a = cam_list[i];
+        if (!a || !mem_readable(a, 64)) continue;
+        float m[16];
+        memcpy(m, (const void *)(uintptr_t)a, sizeof(m));
+        if (!cam_project(m, cam_transposed[i], player, ndc)) continue;
+        float rows[16];
+        if (cam_transposed[i])
+            for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) rows[r * 4 + c] = m[c * 4 + r];
+        else memcpy(rows, m, sizeof(rows));
+        const float sx = sqrtf(rows[0] * rows[0] + rows[1] * rows[1] + rows[2] * rows[2]);
+        const float sy = sqrtf(rows[4] * rows[4] + rows[5] * rows[5] + rows[6] * rows[6]);
+        float centre[3];
+        if (!cam_center(rows, centre)) continue;
+        const float away = sqrtf((centre[0] - player[0]) * (centre[0] - player[0]) +
+                                 (centre[1] - player[1]) * (centre[1] - player[1]));
+        if (away > 6000.0f) continue; /* not the camera following the player */
+        const float score = fabsf(sy / sx - 1.7778f) * 4.0f + sqrtf(ndc[0] * ndc[0] + ndc[1] * ndc[1]) + away / 4000.0f;
+
+        if (score < best_score) { best_score = score; best = i; }
+        if (i == chosen) chosen_score = score;
+    }
+    if (best >= 0) {
+        if (chosen < 0 || chosen >= count || chosen_score > best_score + 0.15f) chosen = best;
+        float m[16];
+        memcpy(m, (const void *)(uintptr_t)cam_list[chosen], sizeof(m));
+        if (cam_transposed[chosen])
+            for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[r * 4 + c] = m[c * 4 + r];
+        else memcpy(out, m, sizeof(m));
+        memcpy(held, out, sizeof(held));
+        clock_gettime(CLOCK_MONOTONIC, &held_at);
+        last_valid = now;
+        return 1;
+    }
+    /* none this call: the last good camera for up to half a second (one bad read does not move the light) */
+    {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        const double age = (double)(t.tv_sec - held_at.tv_sec) + (double)(t.tv_nsec - held_at.tv_nsec) * 1e-9;
+        if (held_at.tv_sec && age < 0.5) {
+            memcpy(out, held, sizeof(held));
+            return 1;
+        }
+    }
+    static time_t last;
+    if (!cam_running && now - last >= 10 && now - last_valid >= 10) {
+        last = now;
+        cam_count = 0;
+        memcpy(cam_player, player, sizeof(cam_player));
+        cam_logging = 0;
+        cam_running = 1;
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, find_camera_thread, NULL) == 0) pthread_detach(thread);
+        else cam_running = 0;
     }
     return 0;
+}
+static void find_text_poll(void) {
+    static const char *path = (const char *)1;
+    if (path == (const char *)1) path = getenv("LBPPC_FIND_TEXT");
+    if (!path || !*path || find_running) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char word[64] = "";
+    if (!fgets(word, sizeof(word), f)) word[0] = 0;
+    fclose(f);
+    remove(path);
+    size_t len = strlen(word);
+    while (len && (word[len - 1] == '\n' || word[len - 1] == '\r' || word[len - 1] == ' ')) word[--len] = 0;
+    if (len < 3) return;
+    snprintf(find_word, sizeof(find_word), "%s", word);
+    find_running = 1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, find_text_thread, NULL) == 0) pthread_detach(thread);
+    else find_running = 0;
+}
+/* The world outline of a chip's object (found with outline_probe: a REFLECTION chip's round object had a shape part
+ * whose +0x130 points to its outline in world coordinates, 12 points of x y z w, count at +0x138; +0x98 holds the same
+ * outline in the object's own space). The part is whichever of the thing's parts has such an array there. */
+static void chip_bounds(uint64_t thing, struct Lbp3Tag *t) {
+    for (int sl = 0x38; sl < 0x140 && !t->has_bounds; sl += 8) {
+        const uint64_t part = RD64(thing + (uint64_t)sl);
+        if (!part || (part & 7) || !mem_readable(part, 0x140) || RD64(part + 8) != thing) continue;
+        const uint64_t arr = RD64(part + 0x130);
+        const uint32_t count = RD32(part + 0x138);
+        if (!arr || (arr & 3) || count < 3 || count > 4096 || !mem_readable(arr & ~7ull, (size_t)count * 16 + 8)) continue;
+        const volatile float *f = (const volatile float *)(uintptr_t)arr;
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, area = 0.0f;
+        int ok = 1;
+        for (uint32_t i = 0; i < count && ok; ++i) {
+            const float x = f[i * 4], y = f[i * 4 + 1];
+            if (!(fabsf(x) < 1e6f && fabsf(y) < 1e6f)) ok = 0;
+            x0 = fminf(x0, x); y0 = fminf(y0, y); x1 = fmaxf(x1, x); y1 = fmaxf(y1, y);
+            const uint32_t j = (i + 1) % count;
+            area += x * f[j * 4 + 1] - f[j * 4] * y;
+        }
+        /* the outline lies around the object (not some other array of points): its position (the origin, which may sit
+         * just outside its own outline: a block's ran from y 58 to 722 above an origin at 0) within half its size */
+        const float margin = 0.5f * fmaxf(x1 - x0, y1 - y0) + 1.0f;
+        if (!ok || x1 - x0 < 1.0f || y1 - y0 < 1.0f || t->parent_pos[0] < x0 - margin || t->parent_pos[0] > x1 + margin ||
+            t->parent_pos[1] < y0 - margin || t->parent_pos[1] > y1 + margin)
+            continue;
+        t->bounds[0] = x0; t->bounds[1] = y0; t->bounds[2] = x1; t->bounds[3] = y1;
+        t->fill = fabsf(area) * 0.5f / ((x1 - x0) * (y1 - y0));
+        t->has_bounds = 1;
+    }
 }
 int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
     find_text_poll();
@@ -12816,6 +13097,7 @@ int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
     if (!level || !mem_readable(level + 0x40, 0x30) || (RD8(level + 0x45) & 0xfe) != 4) return 0;
     const uint64_t world = world_of(game);
     if (!world || !mem_readable(world + WORLD_PPOS, 0x10)) return 0;
+    find_camera_poll(world);
     /* PWorld's Things (+0x18; reflection): every thing of the level, a vector of CThing * (data +0x18, count +0x20, as
      * the PPos array's data / count). The PPos array (+0x100) holds only some (a Create level showed 12). */
     if (!mem_readable(world + 0x18, 0x10)) return 0;
@@ -12824,116 +13106,28 @@ int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
     if (!things_array || things_count > 500000 || !mem_readable(things_array, (size_t)things_count * 8)) return 0;
     int n = 0;
     static unsigned mismatched; /* tags whose table slot did not point back (logged once) */
-    { /* diagnostics (logged when they change): how many things have each part bit, and for the part bits 20..40
-       * whether table[bit] points back at the thing (direct indexing) */
-        uint32_t with[64] = {0}, back[64] = {0}, things = 0;
-        uint64_t sample33 = 0;
-        for (uint32_t i = 0; i < things_count; ++i) {
-            const uint64_t thing = RD64(things_array + 8ull * i);
-            if (!thing || !mem_readable(thing, 0xd0)) continue;
-            ++things;
-            const uint64_t mask = RD64(thing + 0x18), table = RD64(thing + 0x50);
-            for (int b = 0; b < 64; ++b) {
-                if (!((mask >> b) & 1)) continue;
-                ++with[b];
-                if (table && mem_readable(table + 8ull * b, 8)) {
-                    const uint64_t part = RD64(table + 8ull * b);
-                    if (part && mem_readable(part, 0x10) && RD64(part + 8) == thing) ++back[b];
-                }
-            }
-            if (((mask >> 33) & 1) && !sample33) sample33 = thing;
-        }
-        static char last[1024];
-        char line[1024];
-        int at = snprintf(line, sizeof(line), "Reimagined: part census: %u things (of %u);", things, things_count);
-        for (int b = 0; b < 64 && at < (int)sizeof(line) - 24; ++b)
-            if (with[b]) at += snprintf(line + at, sizeof(line) - (size_t)at, " %d:%u/%u", b, with[b], back[b]);
-        if (strcmp(line, last)) {
-            snprintf(last, sizeof(last), "%s", line);
-            printf("%s (bit:things/table-points-back)\n", line);
-            if (sample33 && mem_readable(sample33, 0x200)) {
-                printf("Reimagined: a thing with bit 33: %llx mask %016llx table %llx; slots:", (unsigned long long)sample33,
-                       (unsigned long long)RD64(sample33 + 0x18), (unsigned long long)RD64(sample33 + 0x50));
-                const uint64_t table = RD64(sample33 + 0x50);
-                for (int b = 0; table && b < 48 && mem_readable(table + 8ull * b, 8); ++b)
-                    if (RD64(table + 8ull * b)) printf(" [%d]=%llx%s", b, (unsigned long long)RD64(table + 8ull * b),
-                                                       mem_readable(RD64(table + 8ull * b), 0x10) &&
-                                                       RD64(RD64(table + 8ull * b) + 8) == sample33 ? "*" : "");
-                printf("\n");
-            }
-            fflush(stdout);
-        }
-    }
     for (uint32_t i = 0; i < things_count && n < max; ++i) {
         const uint64_t thing = RD64(things_array + 8ull * i);
         if (!thing || !mem_readable(thing, 0xd0)) continue;
         const uint64_t mask = RD64(thing + 0x18);
-        if (((mask >> 17) & 1) && !((mask >> 6) & 1)) { /* diagnostics: a thing with part bit 17 (a placed Microchip had
-            * 3 4 5 17): once per thing, every part pointing back at it (thing slot or table) and its first 0x80 bytes,
-            * and text found in it or behind its pointers */
-            static uint64_t dumped[32];
-            int seen = 0;
-            for (int d = 0; d < 32; ++d) if (dumped[d] == thing) seen = 1;
-            if (!seen) {
-                for (int d = 0; d < 32; ++d) if (!dumped[d]) { dumped[d] = thing; break; }
-                printf("Reimagined: chip? thing %llx mask %016llx\n", (unsigned long long)thing, (unsigned long long)mask);
-                const uint64_t table = RD64(thing + 0x50);
-                for (int s2 = 0; s2 < 0x300 + 64 * 8; s2 += 8) {
-                    uint64_t c;
-                    if (s2 < 0x300) c = RD64(thing + s2);
-                    else if (table && mem_readable(table + (uint64_t)(s2 - 0x300), 8)) c = RD64(table + (uint64_t)(s2 - 0x300));
-                    else continue;
-                    if (!c || (c & 7) || !mem_readable(c, 0x100) || RD64(c + 8) != thing) continue;
-                    printf("Reimagined: chip?   part at %s+0x%x = %llx:", s2 < 0x300 ? "thing" : "table", s2 < 0x300 ? s2 : s2 - 0x300,
-                           (unsigned long long)c);
-                    for (int b = 0; b < 0x80; b += 4) printf("%s%08x", b % 32 ? " " : "\n    ", RD32(c + (uint64_t)b));
-                    printf("\n");
-                    for (int b = 0; b < 0x100; b += 8) { /* text in place or behind a pointer */
-                        char text[40];
-                        if (chip_text(c + (uint64_t)b, text) && strlen(text) >= 3)
-                            printf("Reimagined: chip?     text at +0x%x: \"%s\"\n", b, text);
-                        const uint64_t ptr = RD64(c + (uint64_t)b);
-                        if (ptr && !(ptr & 1) && chip_text(ptr, text) && strlen(text) >= 3)
-                            printf("Reimagined: chip?     text behind +0x%x: \"%s\"\n", b, text);
-                    }
-                }
-                fflush(stdout);
-            }
-        }
         if (((mask >> PART_MICROCHIP) & 1) && !((mask >> 2) & 1) && !((mask >> 6) & 1) && n < max) {
-            /* a Microchip (part 17 here: a placed chip had parts 3 4 5 17 29), its Name (+0x68) */
-            const uint64_t chip = thing_part(thing, PART_MICROCHIP);
-            { static uint64_t told[8]; int known = 0;
-              for (int k = 0; k < 8; ++k) if (told[k] == thing) known = 1;
-              if (!known) {
-                  for (int k = 0; k < 8; ++k) if (!told[k]) { told[k] = thing; break; }
-                  printf("Reimagined: chip thing %llx part17 %llx board %llx; slots:", (unsigned long long)thing,
-                         (unsigned long long)chip, chip ? (unsigned long long)RD64(chip + 0x10) : 0ull);
-                  for (int sl = 0x38; sl < 0x80; sl += 8) printf(" %llx", (unsigned long long)RD64(thing + (uint64_t)sl));
-                  printf("\n");
-                  fflush(stdout);
-              } }
-            if (chip && mem_readable(chip, 0x80)) {
-                struct Lbp3Tag *t = &out[n];
-                memset(t, 0, sizeof(*t));
-                t->kind = 33; /* "a Microchip" for the GPU side */
-                memcpy(t->raw, (const void *)(uintptr_t)(chip + 0x68), sizeof(t->raw));
-                if (!chip_text(RD64(chip + 0x68), t->name)) chip_text(chip + 0x68, t->name);
-                if (!t->name[0]) /* not where the table says: any text behind the part's pointers */
-                    for (int b = 0x10; b < 0x100; b += 8) {
-                        const uint64_t ptr = RD64(chip + (uint64_t)b);
-                        if (!(ptr & 1) && chip_text(ptr, t->name) && strlen(t->name) >= 3) {
-                            const size_t len = strlen(t->name);
-                            snprintf(t->name + len, sizeof(t->name) - len, "@%x", b);
-                            break;
-                        }
-                        t->name[0] = 0;
-                    }
-                if (tag_ppos_pos(thing, t->pos)) {
-                    const uint64_t parent = RD64(thing + 0x88);
-                    t->has_parent = parent && tag_ppos_pos(parent, t->parent_pos);
-                    ++n;
-                }
+            /* a Microchip (part 33): its Name is a pointer at +0x68 of its PMicroChip part to UTF-16 text (found with
+             * LBPPC_FIND_TEXT: a chip renamed RAYCAST, its part +0x68 -> "RAYCAST"). The parts are the thing's slots
+             * from +0x38 that point back at it; the one whose +0x68 leads to text is the chip's. */
+            struct Lbp3Tag *t = &out[n];
+            memset(t, 0, sizeof(*t));
+            t->kind = 33;
+            for (int sl = 0x38; sl < 0x140 && !t->name[0]; sl += 8) {
+                const uint64_t c = RD64(thing + (uint64_t)sl);
+                if (!c || (c & 7) || !mem_readable(c, 0x80) || RD64(c + 8) != thing) continue;
+                const uint64_t text = RD64(c + 0x68);
+                if (text && !(text & 1) && chip_text(text, t->name)) memcpy(t->raw, (const void *)(uintptr_t)(c + 0x68), sizeof(t->raw));
+            }
+            if (tag_ppos_pos(thing, t->pos)) {
+                const uint64_t parent = RD64(thing + 0x88);
+                t->has_parent = parent && tag_ppos_pos(parent, t->parent_pos);
+                if (t->has_parent) chip_bounds(parent, t);
+                ++n;
             }
         }
         if (!((mask >> PART_SWITCH_KEY) & 1)) continue;
@@ -12977,6 +13171,10 @@ int runtime_lbp3_environment(struct Lbp3Environment *out) {
 }
 int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
     (void)out; (void)max;
+    return 0;
+}
+int runtime_lbp3_camera(float out[16]) {
+    (void)out;
     return 0;
 }
 #endif

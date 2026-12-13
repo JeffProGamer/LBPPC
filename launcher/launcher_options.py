@@ -114,6 +114,8 @@ IN_GAME_ONLY = {
     'sun_raycast': 'tuned live against the picture (Insert > Display > Sun raycast)', 'sun_quality': 'as sun_raycast',
     'sun_pitch': 'as sun_raycast', 'sun_yaw': 'as sun_raycast', 'sun_intensity': 'as sun_raycast',
     'sun_scatter': 'as sun_raycast', 'sun_shadow_softness': 'as sun_raycast', 'sun_follow_level': 'as sun_raycast',
+    'reflection_chips': 'tuned live against the picture (Insert > Display > REFLECTION chips)',
+    'reflection_strength': 'as reflection_chips',
 }
 
 
