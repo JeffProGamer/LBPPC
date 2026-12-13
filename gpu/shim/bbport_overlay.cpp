@@ -865,9 +865,10 @@ void FrameRateRows() {
 void SunRaycastRows() {
     auto& r = Reimagined::Get();
     PageSection("Sun raycast (Reimagined)");
-    Checkbox("Sun raycast", r.sun_raycast);
-    Hint("Light shafts from the sun, scattered through haze, and soft shadows cast away from it, in levels (not the "
-         "Pod). Drawn over the finished frame: no cost to the level or its thermometer.");
+    Checkbox("RAYCAST chips", r.sun_raycast);
+    Hint("A Microchip named RAYCAST placed in a level turns on light shafts from the sun, scattered through haze, "
+         "with soft shadows cast away from it. No chip, no rays. Drawn over the finished frame: no cost to the level "
+         "or its thermometer.");
     ImGui::BeginDisabled(!r.sun_raycast);
     int quality = std::clamp(r.sun_quality.load(), 0, Reimagined::SunQualityCount - 1);
     bool changed = false;

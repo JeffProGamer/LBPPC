@@ -34,6 +34,11 @@ inline bool Environment(Lbp3Environment* out) {
     const auto* s = Services();
     return s && s->environment && s->environment(out) != 0;
 }
+/// LBP3 Reimagined: the loaded level's tags (up to max); 0 without a runtime or a level.
+inline int Tags(Lbp3Tag* out, int max) {
+    const auto* s = Services();
+    return s && s->tags ? s->tags(out, max) : 0;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

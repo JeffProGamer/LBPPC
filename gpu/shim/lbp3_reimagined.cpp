@@ -715,10 +715,71 @@ bool InLevel() {
     return level;
 }
 
+// The level's tags, once a second while in a level: logged when they change (the RAYCAST / REFLECTION chips are tags
+// of a chosen colour inside a Microchip; this shows what the game holds, for mapping the colours).
+std::atomic<bool> raycast_chip{false};    // a Microchip named RAYCAST is in the loaded level
+std::atomic<bool> reflection_chip{false}; // one named REFLECTION
+
+// A Microchip's name, upper-cased, contains `word`.
+bool ChipNamed(const Lbp3Tag& t, const char* word) {
+    if (t.kind != 33) return false;
+    std::string name = t.name;
+    for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return name.find(word) != std::string::npos;
+}
+
+void WatchTags() {
+    static auto next = std::chrono::steady_clock::time_point{};
+    static std::string last;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(1);
+    Lbp3Tag tags[64];
+    const int n = Lbp3Runtime::Tags(tags, 64);
+    bool raycast = false, reflection = false;
+    for (int i = 0; i < n; ++i) {
+        raycast = raycast || ChipNamed(tags[i], "RAYCAST");
+        reflection = reflection || ChipNamed(tags[i], "REFLECTION");
+    }
+    if (raycast != raycast_chip.exchange(raycast)) {
+        std::printf("Reimagined: RAYCAST chip %s\n", raycast ? "placed: the rays are on" : "gone: the rays are off");
+        std::fflush(stdout);
+    }
+    reflection_chip = reflection;
+    std::string line = "Reimagined: tags and chips " + std::to_string(n) + ":";
+    for (int i = 0; i < n && i < 16; ++i) {
+        char one[320];
+        if (tags[i].kind == 33) {
+            char raw[3 * 24 + 1] = "";
+            for (int b = 0; b < 24; ++b) std::snprintf(raw + 3 * b, 4, "%02x ", tags[i].raw[b]);
+            std::snprintf(one, sizeof(one), " [microchip \"%s\" at %.0f,%.0f,%.0f%s; +0x68: %s]", tags[i].name,
+                          tags[i].pos[0], tags[i].pos[1], tags[i].pos[2], tags[i].has_parent ? " parent" : "", raw);
+        } else {
+            std::snprintf(one, sizeof(one), " [tag colour %d%s at %.0f,%.0f,%.0f%s]", tags[i].colour,
+                          tags[i].dummy ? " dummy" : "", tags[i].pos[0], tags[i].pos[1], tags[i].pos[2],
+                          tags[i].has_parent ? " parent" : "");
+        }
+        line += one;
+    }
+    // positions move with physics: compare colours and count only
+    std::string key = std::to_string(n);
+    for (int i = 0; i < n; ++i) key += "," + std::to_string(tags[i].kind) + ":" + std::to_string(tags[i].colour) + tags[i].name;
+    if (key != last) {
+        last = key;
+        std::printf("%s\n", line.c_str());
+        std::fflush(stdout);
+    }
+}
+
 SunPass CurrentSun() {
     const Values& v = Get();
     SunPass sun;
-    if (!v.sun_raycast || !InLevel()) return sun;
+    const bool level = InLevel();
+    if (level) WatchTags();
+    else raycast_chip = reflection_chip = false;
+    // The rays are only where a creator placed them: a Microchip named RAYCAST in the level (the menu's switch allows
+    // RAYCAST chips at all).
+    if (!v.sun_raycast || !level || !raycast_chip) return sun;
     // Pitch 90 puts the sun straight up (above the top edge); yaw swings it left / right. A low sun sits near the
     // horizon in the middle of the picture, as the game's side-on camera sees it.
     const float pitch = std::clamp(v.sun_pitch.load(), 0.0f, 90.0f) * Pi / 180.0f;

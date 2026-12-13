@@ -12703,6 +12703,261 @@ int runtime_lbp3_environment(struct Lbp3Environment *out) {
     }
     return 1;
 }
+
+/* ---- LBP3 Reimagined: the loaded level's Tags (PSwitchKey) for the RAYCAST / REFLECTION chips ----
+ * Every thing with a PPos is in PWorld's PPos array (+0x100, count +0x108; the PPos's +0x8 is its thing). A thing's
+ * parts: presence mask +0x18 (bit = part type), table +0x50 indexed by part type (PWorld is table[2], world_of);
+ * PSwitchKey is part 26 (the part names' order in the image). Each part's +0x8 points back at its thing, which is
+ * checked. CThing +0x88 Parent. PPos +0x60 WorldPosition (4x4, translation +0x30). Any thread. */
+enum { PART_SWITCH_KEY = 26, PART_MICROCHIP = 17 }; /* 17: what a placed Microchip carries (the image's name order said 33) */
+/* Text at a (UTF-16 or bytes): printable ASCII up to 39 characters; 0 when it is not text. */
+static int chip_text(uint64_t a, char *out) {
+    if (!a || !mem_readable(a, 80)) return 0;
+    const volatile uint8_t *b = (const volatile uint8_t *)(uintptr_t)a;
+    int n = 0;
+    if (b[1] == 0 && b[0] >= 32 && b[0] < 127) { /* UTF-16 */
+        while (n < 39 && b[2 * n] >= 32 && b[2 * n] < 127 && b[2 * n + 1] == 0) { out[n] = (char)b[2 * n]; ++n; }
+    } else {
+        while (n < 39 && b[n] >= 32 && b[n] < 127) { out[n] = (char)b[n]; ++n; }
+    }
+    out[n] = 0;
+    return n >= 2;
+}
+static int tag_ppos_pos(uint64_t thing, float out[3]) {
+    /* the thing's PPos: thing+0x40 (inline, as the yellowhead code reads it) when it points back at the thing */
+    if (!thing || !mem_readable(thing, 0xd0)) return 0;
+    const uint64_t pp = RD64(thing + 0x40);
+    if (!pp || !mem_readable(pp, 0xa0) || RD64(pp + 8) != thing) return 0;
+    const volatile float *m = (const volatile float *)(uintptr_t)(pp + 0x60);
+    out[0] = m[12]; out[1] = m[13]; out[2] = m[14];
+    return out[0] == out[0] && out[1] == out[1] && out[2] == out[2];
+}
+/* LBP3 Reimagined diagnostics: LBPPC_FIND_TEXT=<file>. When <file> exists, its first line (a word, e.g. RAYCAST) is
+ * searched for in every committed readable page of the process, as bytes and as UTF-16; for each hit (up to 16), the
+ * 8-byte values pointing into [hit - 0x40, hit] are searched for too (up to 8 each): which structure holds the text.
+ * <file> is deleted afterwards. Run from runtime_lbp3_tags (once a second). */
+static void find_text_poll(void) {
+    static const char *path = (const char *)1;
+    if (path == (const char *)1) path = getenv("LBPPC_FIND_TEXT");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char word[64] = "";
+    if (!fgets(word, sizeof(word), f)) word[0] = 0;
+    fclose(f);
+    remove(path);
+    size_t len = strlen(word);
+    while (len && (word[len - 1] == '\n' || word[len - 1] == '\r' || word[len - 1] == ' ')) word[--len] = 0;
+    if (len < 3) return;
+    unsigned char wide[128];
+    for (size_t i = 0; i < len; ++i) { wide[2 * i] = (unsigned char)word[i]; wide[2 * i + 1] = 0; }
+    uint64_t hits[16];
+    int hit_count = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    printf("Reimagined: find \"%s\": searching\n", word);
+    for (int pass = 0; pass < 2; ++pass) { /* pass 0: the text; pass 1: pointers to the hits */
+        int ptr_found[16] = {0};
+        for (uint8_t *a = NULL; VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi); a = (uint8_t *)mbi.BaseAddress + mbi.RegionSize) {
+            if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)))
+                continue;
+            const uint8_t *base = (const uint8_t *)mbi.BaseAddress;
+            const size_t size = mbi.RegionSize;
+            if (pass == 0) {
+                for (size_t i = 0; i + 2 * len <= size && hit_count < 16; ++i) {
+                    if (base[i] != (uint8_t)word[0]) continue;
+                    const int narrow = !memcmp(base + i, word, len);
+                    const int is_wide = !narrow && i + 2 * len <= size && !memcmp(base + i, wide, 2 * len);
+                    if (!narrow && !is_wide) continue;
+                    hits[hit_count++] = (uint64_t)(uintptr_t)(base + i);
+                    printf("Reimagined: find   %s at %llx\n", narrow ? "text" : "utf16", (unsigned long long)(uintptr_t)(base + i));
+                }
+            } else {
+                for (size_t i = 0; i + 8 <= size; i += 8) {
+                    const uint64_t v = *(const uint64_t *)(base + i);
+                    for (int h = 0; h < hit_count; ++h)
+                        if (v <= hits[h] && v + 0x40 >= hits[h] && ptr_found[h] < 8) {
+                            ++ptr_found[h];
+                            printf("Reimagined: find     %llx holds %llx (hit %d - 0x%llx)\n",
+                                   (unsigned long long)(uintptr_t)(base + i), (unsigned long long)v, h,
+                                   (unsigned long long)(hits[h] - v));
+                        }
+                }
+            }
+        }
+        if (!hit_count) break;
+    }
+    printf("Reimagined: find done (%d hits)\n", hit_count);
+    fflush(stdout);
+}
+/* A thing's part of type `bit`: the parts it has (mask +0x18) are held in its own slots from +0x38 on, in bit order
+ * (a placed Microchip, bits 3 4 5 17 29: +0x38 +0x40 +0x58 +0x60 +0x68; +0x48 / +0x50 are other fields): the
+ * pointers that point back at the thing, taken in address order, the n-th being the part of the n-th set bit. */
+static uint64_t thing_part(uint64_t thing, int bit) {
+    if (!thing || !mem_readable(thing, 0x140)) return 0;
+    const uint64_t mask = RD64(thing + 0x18);
+    if (!((mask >> bit) & 1)) return 0;
+    const int rank = __builtin_popcountll(mask & ((1ull << bit) - 1));
+    int seen = 0;
+    for (int s = 0x38; s < 0x140; s += 8) {
+        const uint64_t c = RD64(thing + (uint64_t)s);
+        if (!c || (c & 7) || !mem_readable(c, 0x10) || RD64(c + 8) != thing) continue;
+        if (seen++ == rank) return c;
+    }
+    return 0;
+}
+int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
+    find_text_poll();
+    if (!place_g || max <= 0) return 0;
+    const uintptr_t game_at = (uintptr_t)(place_g + D_GAME);
+    const uint64_t game = mem_readable((uint64_t)game_at, 8) ? RD64(game_at) : 0;
+    if (!game || !mem_readable(game + 0x70, 8)) return 0;
+    const uint64_t level = RD64(game + 0x70);
+    if (!level || !mem_readable(level + 0x40, 0x30) || (RD8(level + 0x45) & 0xfe) != 4) return 0;
+    const uint64_t world = world_of(game);
+    if (!world || !mem_readable(world + WORLD_PPOS, 0x10)) return 0;
+    /* PWorld's Things (+0x18; reflection): every thing of the level, a vector of CThing * (data +0x18, count +0x20, as
+     * the PPos array's data / count). The PPos array (+0x100) holds only some (a Create level showed 12). */
+    if (!mem_readable(world + 0x18, 0x10)) return 0;
+    const uint64_t things_array = RD64(world + 0x18);
+    const uint32_t things_count = RD32(world + 0x20);
+    if (!things_array || things_count > 500000 || !mem_readable(things_array, (size_t)things_count * 8)) return 0;
+    int n = 0;
+    static unsigned mismatched; /* tags whose table slot did not point back (logged once) */
+    { /* diagnostics (logged when they change): how many things have each part bit, and for the part bits 20..40
+       * whether table[bit] points back at the thing (direct indexing) */
+        uint32_t with[64] = {0}, back[64] = {0}, things = 0;
+        uint64_t sample33 = 0;
+        for (uint32_t i = 0; i < things_count; ++i) {
+            const uint64_t thing = RD64(things_array + 8ull * i);
+            if (!thing || !mem_readable(thing, 0xd0)) continue;
+            ++things;
+            const uint64_t mask = RD64(thing + 0x18), table = RD64(thing + 0x50);
+            for (int b = 0; b < 64; ++b) {
+                if (!((mask >> b) & 1)) continue;
+                ++with[b];
+                if (table && mem_readable(table + 8ull * b, 8)) {
+                    const uint64_t part = RD64(table + 8ull * b);
+                    if (part && mem_readable(part, 0x10) && RD64(part + 8) == thing) ++back[b];
+                }
+            }
+            if (((mask >> 33) & 1) && !sample33) sample33 = thing;
+        }
+        static char last[1024];
+        char line[1024];
+        int at = snprintf(line, sizeof(line), "Reimagined: part census: %u things (of %u);", things, things_count);
+        for (int b = 0; b < 64 && at < (int)sizeof(line) - 24; ++b)
+            if (with[b]) at += snprintf(line + at, sizeof(line) - (size_t)at, " %d:%u/%u", b, with[b], back[b]);
+        if (strcmp(line, last)) {
+            snprintf(last, sizeof(last), "%s", line);
+            printf("%s (bit:things/table-points-back)\n", line);
+            if (sample33 && mem_readable(sample33, 0x200)) {
+                printf("Reimagined: a thing with bit 33: %llx mask %016llx table %llx; slots:", (unsigned long long)sample33,
+                       (unsigned long long)RD64(sample33 + 0x18), (unsigned long long)RD64(sample33 + 0x50));
+                const uint64_t table = RD64(sample33 + 0x50);
+                for (int b = 0; table && b < 48 && mem_readable(table + 8ull * b, 8); ++b)
+                    if (RD64(table + 8ull * b)) printf(" [%d]=%llx%s", b, (unsigned long long)RD64(table + 8ull * b),
+                                                       mem_readable(RD64(table + 8ull * b), 0x10) &&
+                                                       RD64(RD64(table + 8ull * b) + 8) == sample33 ? "*" : "");
+                printf("\n");
+            }
+            fflush(stdout);
+        }
+    }
+    for (uint32_t i = 0; i < things_count && n < max; ++i) {
+        const uint64_t thing = RD64(things_array + 8ull * i);
+        if (!thing || !mem_readable(thing, 0xd0)) continue;
+        const uint64_t mask = RD64(thing + 0x18);
+        if (((mask >> 17) & 1) && !((mask >> 6) & 1)) { /* diagnostics: a thing with part bit 17 (a placed Microchip had
+            * 3 4 5 17): once per thing, every part pointing back at it (thing slot or table) and its first 0x80 bytes,
+            * and text found in it or behind its pointers */
+            static uint64_t dumped[32];
+            int seen = 0;
+            for (int d = 0; d < 32; ++d) if (dumped[d] == thing) seen = 1;
+            if (!seen) {
+                for (int d = 0; d < 32; ++d) if (!dumped[d]) { dumped[d] = thing; break; }
+                printf("Reimagined: chip? thing %llx mask %016llx\n", (unsigned long long)thing, (unsigned long long)mask);
+                const uint64_t table = RD64(thing + 0x50);
+                for (int s2 = 0; s2 < 0x300 + 64 * 8; s2 += 8) {
+                    uint64_t c;
+                    if (s2 < 0x300) c = RD64(thing + s2);
+                    else if (table && mem_readable(table + (uint64_t)(s2 - 0x300), 8)) c = RD64(table + (uint64_t)(s2 - 0x300));
+                    else continue;
+                    if (!c || (c & 7) || !mem_readable(c, 0x100) || RD64(c + 8) != thing) continue;
+                    printf("Reimagined: chip?   part at %s+0x%x = %llx:", s2 < 0x300 ? "thing" : "table", s2 < 0x300 ? s2 : s2 - 0x300,
+                           (unsigned long long)c);
+                    for (int b = 0; b < 0x80; b += 4) printf("%s%08x", b % 32 ? " " : "\n    ", RD32(c + (uint64_t)b));
+                    printf("\n");
+                    for (int b = 0; b < 0x100; b += 8) { /* text in place or behind a pointer */
+                        char text[40];
+                        if (chip_text(c + (uint64_t)b, text) && strlen(text) >= 3)
+                            printf("Reimagined: chip?     text at +0x%x: \"%s\"\n", b, text);
+                        const uint64_t ptr = RD64(c + (uint64_t)b);
+                        if (ptr && !(ptr & 1) && chip_text(ptr, text) && strlen(text) >= 3)
+                            printf("Reimagined: chip?     text behind +0x%x: \"%s\"\n", b, text);
+                    }
+                }
+                fflush(stdout);
+            }
+        }
+        if (((mask >> PART_MICROCHIP) & 1) && !((mask >> 2) & 1) && !((mask >> 6) & 1) && n < max) {
+            /* a Microchip (part 17 here: a placed chip had parts 3 4 5 17 29), its Name (+0x68) */
+            const uint64_t chip = thing_part(thing, PART_MICROCHIP);
+            { static uint64_t told[8]; int known = 0;
+              for (int k = 0; k < 8; ++k) if (told[k] == thing) known = 1;
+              if (!known) {
+                  for (int k = 0; k < 8; ++k) if (!told[k]) { told[k] = thing; break; }
+                  printf("Reimagined: chip thing %llx part17 %llx board %llx; slots:", (unsigned long long)thing,
+                         (unsigned long long)chip, chip ? (unsigned long long)RD64(chip + 0x10) : 0ull);
+                  for (int sl = 0x38; sl < 0x80; sl += 8) printf(" %llx", (unsigned long long)RD64(thing + (uint64_t)sl));
+                  printf("\n");
+                  fflush(stdout);
+              } }
+            if (chip && mem_readable(chip, 0x80)) {
+                struct Lbp3Tag *t = &out[n];
+                memset(t, 0, sizeof(*t));
+                t->kind = 33; /* "a Microchip" for the GPU side */
+                memcpy(t->raw, (const void *)(uintptr_t)(chip + 0x68), sizeof(t->raw));
+                if (!chip_text(RD64(chip + 0x68), t->name)) chip_text(chip + 0x68, t->name);
+                if (!t->name[0]) /* not where the table says: any text behind the part's pointers */
+                    for (int b = 0x10; b < 0x100; b += 8) {
+                        const uint64_t ptr = RD64(chip + (uint64_t)b);
+                        if (!(ptr & 1) && chip_text(ptr, t->name) && strlen(t->name) >= 3) {
+                            const size_t len = strlen(t->name);
+                            snprintf(t->name + len, sizeof(t->name) - len, "@%x", b);
+                            break;
+                        }
+                        t->name[0] = 0;
+                    }
+                if (tag_ppos_pos(thing, t->pos)) {
+                    const uint64_t parent = RD64(thing + 0x88);
+                    t->has_parent = parent && tag_ppos_pos(parent, t->parent_pos);
+                    ++n;
+                }
+            }
+        }
+        if (!((mask >> PART_SWITCH_KEY) & 1)) continue;
+        const uint64_t table = RD64(thing + 0x50);
+        if (!table || !mem_readable(table, (PART_SWITCH_KEY + 1) * 8)) continue;
+        const uint64_t key = RD64(table + 8 * PART_SWITCH_KEY);
+        if (!key || !mem_readable(key, 0x30) || RD64(key + 8) != thing) {
+            if (!mismatched++) printf("Reimagined: a tag's part table slot does not point back at its thing (%llx)\n",
+                                      (unsigned long long)key);
+            continue;
+        }
+        if (n >= max) break;
+        struct Lbp3Tag *t = &out[n];
+        memset(t, 0, sizeof(*t));
+        t->kind = PART_SWITCH_KEY;
+        t->colour = (int)RD32(key + 0x10);
+        t->dummy = (RD8(key + 0x28) >> 1) & 1;
+        if (!tag_ppos_pos(thing, t->pos)) continue;
+        const uint64_t parent = RD64(thing + 0x88);
+        t->has_parent = parent && tag_ppos_pos(parent, t->parent_pos);
+        ++n;
+    }
+    return n;
+}
 #else /* !_WIN32: lbppc (merge step S1) */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     (void)image; (void)size;
@@ -12718,6 +12973,10 @@ int runtime_lbp3_report_context(char *out, size_t size) {
 }
 int runtime_lbp3_environment(struct Lbp3Environment *out) {
     (void)out;
+    return 0;
+}
+int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
+    (void)out; (void)max;
     return 0;
 }
 #endif

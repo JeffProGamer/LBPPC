@@ -138,6 +138,18 @@ typedef struct Lbp3Environment {
     float lighting, colour_correction, fog, fog_tint, darkness;
     int has_global;   /* PWorld was readable: the Global Lighting fields are live */
 } Lbp3Environment;
+/* LBP3 Reimagined: a Tag (PSwitchKey, part 26) in the loaded level: its colour, and where its thing (and that thing's
+ * parent: the object a Microchip sits on) is in the world (PPos WorldPosition +0x60, translation row). */
+typedef struct Lbp3Tag {
+    int kind;        /* 26 a Tag (PSwitchKey), 33 a Microchip (PMicroChip) */
+    char name[40];   /* a Microchip's Name (+0x68), as found: UTF-16 or bytes, behind a pointer or in place */
+    unsigned char raw[24]; /* the 24 bytes at the Microchip's +0x68 (for finding how the name is kept) */
+    int colour;      /* PSwitchKey +0x10 Key.ColourIndex */
+    int dummy;       /* +0x28 bit 1 IsDummy */
+    float pos[3];    /* the tag's thing, world */
+    float parent_pos[3]; /* its parent thing's, world (0 when it has none) */
+    int has_parent;
+} Lbp3Tag;
 typedef struct Lbp3RuntimeServices {
     int (*trophy_count)(char *title, uint64_t title_size);  /* src/runtime_trophies.c (trophy_info.h) */
     int (*trophy_get)(int index, RuntimeTrophy *out);
@@ -148,6 +160,8 @@ typedef struct Lbp3RuntimeServices {
     void (*place)(char *details, size_t details_size, char *state, size_t state_size);
     /* LBP3 Reimagined: the loaded level's sun and live Global Lighting; 0 when no level is loaded. Any thread. */
     int (*environment)(Lbp3Environment *out);
+    /* LBP3 Reimagined: up to `max` tags of the loaded level; returns how many were written. Any thread. */
+    int (*tags)(Lbp3Tag *out, int max);
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */
