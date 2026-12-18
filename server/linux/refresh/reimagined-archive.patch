@@ -1,8 +1,8 @@
 From 7a95641836ebdb937f6f6fcf69b7eb901f6a5809 Mon Sep 17 00:00:00 2001
 From: server-agent <server-agent@localhost>
 Date: Fri, 18 Dec 2026 19:03:24 +0300
-Subject: [PATCH] LBP3 Reimagined: archived levels (OriginalPublisher set) left
- out of the Cool Levels job
+Subject: [PATCH 1/2] LBP3 Reimagined: archived levels (OriginalPublisher set)
+ left out of the Cool Levels job
 
 ---
  Refresh.Database/GameDatabaseContext.Levels.cs | 5 ++++-
@@ -24,6 +24,108 @@ index b1fdb511..fc3034b2 100644
  
      [Pure]
      public IQueryable<GameLevel> GetAllUserLevels()
+-- 
+2.56.1.windows.2
+
+
+From b64c8608f7642a27256de3d16fca0b0425a1b48d Mon Sep 17 00:00:00 2001
+From: server-agent <server-agent@localhost>
+Date: Fri, 18 Dec 2026 21:49:03 +0300
+Subject: [PATCH 2/2] LBP3 Reimagined: word search counted unsorted (15 s ->
+ index); statistics totals kept 5 minutes
+
+---
+ Refresh.Database/DatabaseList.cs              | 15 +++++++++++
+ .../GameDatabaseContext.Levels.cs             |  3 ++-
+ .../Endpoints/InstanceApiEndpoints.cs         | 25 ++++++++++++++++---
+ 3 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/Refresh.Database/DatabaseList.cs b/Refresh.Database/DatabaseList.cs
+index 861177b4..6ae633ac 100644
+--- a/Refresh.Database/DatabaseList.cs
++++ b/Refresh.Database/DatabaseList.cs
+@@ -19,6 +19,21 @@ public class DatabaseList<TObject> where TObject : class
+             this.NextPageIndex = 0;
+     }
+     
++    /// <summary>
++    /// LBP3 Reimagined: the page from <paramref name="ordered"/>, the count from <paramref name="unordered"/> (the same
++    /// matches, unsorted). A count over a sorted query makes the database walk the sort order to find matches,
++    /// which over the archive's 10 million levels took 15 seconds for a word search; unsorted it uses the search index.
++    /// </summary>
++    public DatabaseList(IQueryable<TObject> ordered, IQueryable<TObject> unordered, int skip, int count)
++    {
++        this.Items = ordered.AsEnumerableIfRealm().Skip(skip).Take(count);
++        this.TotalItems = unordered.Take(skip + count + CountBeyondPage).Count();
++        this.NextPageIndex = skip + count + 1;
++
++        if (this.NextPageIndex > this.TotalItems)
++            this.NextPageIndex = 0;
++    }
++
+     public DatabaseList(IEnumerable<TObject> items, int skip, int count)
+     {
+         this.Items = items.AsEnumerableIfRealm().Skip(skip).Take(count);
+diff --git a/Refresh.Database/GameDatabaseContext.Levels.cs b/Refresh.Database/GameDatabaseContext.Levels.cs
+index fc3034b2..5a0dcd74 100644
+--- a/Refresh.Database/GameDatabaseContext.Levels.cs
++++ b/Refresh.Database/GameDatabaseContext.Levels.cs
+@@ -507,8 +507,9 @@ public partial class GameDatabaseContext // Levels
+             (isId && l.LevelId == id) ||
+             (publisherId != null && l.PublisherUserId == publisherId));
+ 
++        // LBP3 Reimagined: counted unsorted (see DatabaseList)
+         return new DatabaseList<GameLevel>(matches.OrderByDescending(l => l.CoolRating).ThenByDescending(l => l.LevelId),
+-            skip, count);
++            matches, skip, count);
+     }
+ 
+     [Pure]
+diff --git a/Refresh.Interfaces.APIv3/Endpoints/InstanceApiEndpoints.cs b/Refresh.Interfaces.APIv3/Endpoints/InstanceApiEndpoints.cs
+index abe7f55f..b3fd91f2 100644
+--- a/Refresh.Interfaces.APIv3/Endpoints/InstanceApiEndpoints.cs
++++ b/Refresh.Interfaces.APIv3/Endpoints/InstanceApiEndpoints.cs
+@@ -17,6 +17,10 @@ namespace Refresh.Interfaces.APIv3.Endpoints;
+ 
+ public class InstanceApiEndpoints : EndpointGroup
+ {
++    private static readonly Lock TotalsLock = new();
++    private static (int levels, int modded, int users) _totals;
++    private static DateTimeOffset _totalsAt = DateTimeOffset.MinValue;
++
+     [ApiV3Endpoint("statistics"), Authentication(false)]
+     [DocSummary("Retrieves various statistics about the Refresh instance.")]
+     [RateLimitSettings(300, 12, 240, "instance-stats-api")]
+@@ -26,12 +30,25 @@ public class InstanceApiEndpoints : EndpointGroup
+         ApiRequestStatisticsResponse requestStatistics = ApiRequestStatisticsResponse.FromOld(database.GetRequestStatistics(), dataContext)!;
+ 
+         RoomStatistics statistics = match.RoomAccessor.GetStatistics();
+-        
++
++        // LBP3 Reimagined: counting the archive's 10 million levels and 2 million creators takes seconds, so the three
++        // big totals are kept for five minutes; rooms and players stay live.
++        (int levels, int modded, int users) totals;
++        lock (TotalsLock)
++        {
++            if (DateTimeOffset.UtcNow - _totalsAt > TimeSpan.FromMinutes(5))
++            {
++                _totals = (database.GetTotalLevelCount(), database.GetModdedLevelCount(), database.GetTotalUserCount());
++                _totalsAt = DateTimeOffset.UtcNow;
++            }
++            totals = _totals;
++        }
++
+         return new ApiStatisticsResponse
+         {
+-            TotalLevels = database.GetTotalLevelCount(),
+-            ModdedLevels = database.GetModdedLevelCount(),
+-            TotalUsers = database.GetTotalUserCount(),
++            TotalLevels = totals.levels,
++            ModdedLevels = totals.modded,
++            TotalUsers = totals.users,
+             ActiveUsers = database.GetActiveUserCount(),
+             TotalPhotos = database.GetTotalPhotoCount(),
+             TotalEvents = database.GetTotalEventCount(),
 -- 
 2.56.1.windows.2
 
