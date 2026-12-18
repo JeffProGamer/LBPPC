@@ -15,8 +15,14 @@ from the archive the first time the game asks for them (archive_proxy.py), so th
   saved on each console, never on the servers).
 
 The data goes into a database of its own (default refresh_archive, made from the server's database), so the server
-keeps running on its own database until it is swapped in:
+keeps running on its own database until it is swapped in. All of it, in one go (the server builds its own archive
+database; it is only stopped for the few seconds of the swap):
 
+  python server/windows/archive_catalog.py build
+
+Or step by step:
+
+  python server/windows/archive_catalog.py download  dry.db from archive.org (2.65 GB, resumable, SHA-1 checked)
   python server/windows/archive_catalog.py load [--db <dry.db>] [--into refresh_archive] [--limit N]
   python server/windows/archive_catalog.py swap      refresh <-> refresh_archive (Refresh must be stopped)
 
@@ -46,6 +52,12 @@ SERVER_ACCOUNTS = re.compile(r'ArchiveImport\d*')
 LEVEL_STATISTICS_VERSION = 4  # Refresh.Database GameDatabaseContext.LevelStatisticsVersion
 USER_STATISTICS_VERSION = 2   # ... UserStatisticsVersion
 LOCATION = 65535              # dry.db's UINT16 locations, as the game's
+# The most hearted levels and creators, and the newest players, sorted by the database (the site and the game).
+EXTRA_INDEXES = ('CREATE INDEX IF NOT EXISTS "IX_Reimagined_LevelStatistics_Hearts" ON "GameLevelStatistics" '
+                 '("FavouriteCount" DESC) WHERE "FavouriteCount" > 0;\n'
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_UserStatistics_Hearts" ON "GameUserStatistics" '
+                 '("FavouriteCount" DESC) WHERE "FavouriteCount" > 0;\n'
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_GameUsers_JoinDate" ON "GameUsers" ("JoinDate" DESC);\n')
 
 
 def say(text):
@@ -386,6 +398,7 @@ def load(paths, args):
               'CREATE INDEX "IX_Reimagined_GameLevels_RootResource" ON "GameLevels" ("RootResource");\n'
               'CREATE INDEX "IX_Reimagined_GameLevels_OriginalPublisher" ON "GameLevels" ("OriginalPublisher");\n'
               'CREATE INDEX "IX_Reimagined_GameUsers_UsernameLower" ON "GameUsers" ("UsernameLower");\n'
+              + EXTRA_INDEXES +
               f'CREATE INDEX "IX_Reimagined_LevelStatistics_Due" ON "GameLevelStatistics" ("LevelId") '
               f'WHERE "RecalculateAt" IS NOT NULL OR "Version" <> {LEVEL_STATISTICS_VERSION};\n'
               f'CREATE INDEX "IX_Reimagined_UserStatistics_Due" ON "GameUserStatistics" ("UserId") '
@@ -422,9 +435,96 @@ def swap(paths, args):
     say(f'The server now uses the archive database; the one from before is refresh_pre_archive (swap --back)')
 
 
+DRY_DB_URL = 'https://archive.org/download/dry23db/dry.db'
+DRY_DB_SIZE = 2651348992
+DRY_DB_SHA1 = 'e104f628619bb224fdbb705d94351ee07f76d23d'  # archive.org's own checksum for the file
+USER_AGENT = 'LBPPC-archive-import/1.0 (private LittleBigPlanet server)'
+
+
+def download(paths, args):
+    """dry.db from archive.org, 8 ranges at a time (archive.org slows each connection down), resumable, then checked
+    against archive.org's SHA-1. Kept only if it matches."""
+    import threading
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    target = Path(args.db)
+    if target.is_file() and target.stat().st_size == DRY_DB_SIZE:
+        say(f'{target} is there already')
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part, done_file = target.with_name(target.name + '.part'), target.with_name(target.name + '.chunks')
+    chunk = 16 << 20
+    done = {int(x) for x in done_file.read_text().split()} if done_file.is_file() else set()
+    with open(part, 'r+b' if part.exists() else 'w+b') as f:
+        f.truncate(DRY_DB_SIZE)
+    todo = [i for i in range((DRY_DB_SIZE + chunk - 1) // chunk) if i not in done]
+    say(f'Downloading the archive\'s database (2.65 GB) from archive.org: {len(todo)} of '
+        f'{(DRY_DB_SIZE + chunk - 1) // chunk} pieces to go')
+    lock, url = threading.Lock(), [DRY_DB_URL]
+
+    def fetch(i):
+        start, end = i * chunk, min(DRY_DB_SIZE, (i + 1) * chunk) - 1
+        for attempt in range(8):
+            try:
+                request = urllib.request.Request(url[0], headers={'User-Agent': USER_AGENT, 'Range': f'bytes={start}-{end}'})
+                with urllib.request.urlopen(request, timeout=120) as reply:
+                    data = reply.read()
+                    if reply.status == 206 and len(data) == end - start + 1:
+                        url[0] = reply.url
+                        break
+            except OSError:
+                pass
+            url[0] = DRY_DB_URL
+            time.sleep(3 + attempt * 5)
+        else:
+            raise SystemExit(f'archive.org did not send piece {i}; run it again to go on from here')
+        with lock:
+            with open(part, 'r+b') as f:
+                f.seek(start)
+                f.write(data)
+            done.add(i)
+            with open(done_file, 'a') as d:
+                d.write(f'{i}\n')
+            if len(done) % 16 == 0:
+                say(f'  {len(done) * chunk >> 20} MB')
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(fetch, todo))
+    say('Checking it against archive.org\'s SHA-1')
+    digest = hashlib.sha1()
+    with open(part, 'rb') as f:
+        for block in iter(lambda: f.read(8 << 20), b''):
+            digest.update(block)
+    if digest.hexdigest() != DRY_DB_SHA1:
+        part.unlink()
+        done_file.unlink(missing_ok=True)
+        raise SystemExit('The download does not match archive.org\'s checksum and was deleted; run it again')
+    os.replace(part, target)
+    done_file.unlink(missing_ok=True)
+    say(f'{target}: checked')
+
+
+def build(paths, args):
+    """Everything: download dry.db, load it while the server keeps running, then a short stop to swap it in."""
+    download(paths, args)
+    load(paths, args)
+    running = private_server.port_open(private_server.REFRESH_INTERNAL_PORT)
+    if running:
+        say('Stopping Refresh for the swap')
+        private_server.kill(paths, 'refresh')
+        for _ in range(60):
+            if not private_server.port_open(private_server.REFRESH_INTERNAL_PORT):
+                break
+            time.sleep(1)
+    swap(paths, args)
+    if running:
+        say('Starting the server again')
+        private_server.start(paths, argparse.Namespace(console=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('command', choices=('load', 'swap'))
+    parser.add_argument('command', choices=('build', 'download', 'load', 'swap'))
     parser.add_argument('--dir', default=os.environ.get('LBPPC_PRIVATE_SERVER_DIR', str(private_server.DEFAULT_DIR)))
     parser.add_argument('--db', help='dry.db (default: <server folder>/archive-db/dry.db)')
     parser.add_argument('--into', default='refresh_archive')
@@ -435,9 +535,13 @@ def main():
     paths = private_server.Paths(args.dir)
     args.db = args.db or str(paths.root / 'archive-db' / 'dry.db')
     args.work = args.work or str(paths.root)
-    if args.command == 'load':
+    if args.command == 'build':
+        build(paths, args)
+    elif args.command == 'download':
+        download(paths, args)
+    elif args.command == 'load':
         if not Path(args.db).is_file():
-            raise SystemExit(f'No {args.db}')
+            raise SystemExit(f'No {args.db}: python server/windows/archive_catalog.py download')
         load(paths, args)
     else:
         swap(paths, args)

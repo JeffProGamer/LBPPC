@@ -33,6 +33,8 @@ import archive_import  # noqa: E402
 import level_cache  # noqa: E402  (LBP3 Reimagined: the cache's size cap, pins and index)
 
 RESOURCE = re.compile(r'^/lbp/r/([0-9a-f]{40})$')
+# LBP3 Reimagined: the website's pictures (level icons, profile pictures) come from the archive on demand too
+API_IMAGE = re.compile(r'^/api/v3/assets/([0-9a-f]{40})/image$')
 DROPPED_STREAM_FILTERS = ('excludeFriends', 'excludeMyself')
 HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade',
               'content-length'}
@@ -189,8 +191,23 @@ class Proxy(BaseHTTPRequestHandler):
         target = self.path
         parts = urllib.parse.urlsplit(target)
         match = RESOURCE.match(parts.path)
+        image = API_IMAGE.match(parts.path)
+        if self.command == 'OPTIONS' and parts.path.startswith('/api/v3/'):
+            # A browser's preflight, from the LBP3 Reimagined website: reading the API from a page on the internet
+            # is allowed (it is read-only to it), including this PC's address (Private Network Access)
+            self.send_response(204)
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+            self.send_header('Access-Control-Allow-Private-Network', 'true')
+            self.send_header('Access-Control-Max-Age', '600')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if match and self.command in ('GET', 'HEAD'):
             self.archive.ensure(match.group(1))
+        elif image and self.command in ('GET', 'HEAD'):
+            self.archive.ensure(image.group(1), follow=False)
         elif parts.path == '/lbp/stream' and parts.query:
             query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
                      if k not in DROPPED_STREAM_FILTERS]
