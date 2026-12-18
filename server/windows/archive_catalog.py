@@ -57,7 +57,21 @@ EXTRA_INDEXES = ('CREATE INDEX IF NOT EXISTS "IX_Reimagined_LevelStatistics_Hear
                  '("FavouriteCount" DESC) WHERE "FavouriteCount" > 0;\n'
                  'CREATE INDEX IF NOT EXISTS "IX_Reimagined_UserStatistics_Hearts" ON "GameUserStatistics" '
                  '("FavouriteCount" DESC) WHERE "FavouriteCount" > 0;\n'
-                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_GameUsers_JoinDate" ON "GameUsers" ("JoinDate" DESC);\n')
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_GameUsers_JoinDate" ON "GameUsers" ("JoinDate" DESC);\n'
+                 # the game's lists (highest rated, most played, thumbs...), its banned-user and active-user checks,
+                 # and the statistics job as Refresh writes it (with "OR Version IS NULL")
+                 + ''.join(f'CREATE INDEX IF NOT EXISTS "IX_Reimagined_LevelStatistics_{c}" ON "GameLevelStatistics" '
+                           f'("{c}" DESC) WHERE "{c}" > 0;\n'
+                           for c in ('Karma', 'UniquePlayCount', 'PlayCount', 'YayCount', 'CompletionCount')) +
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_GameUsers_Role" ON "GameUsers" ("Role") WHERE "Role" <> 0;\n'
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_GameUsers_LastLoginDate" ON "GameUsers" ("LastLoginDate" DESC);\n'
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_LevelStatistics_Due2" ON "GameLevelStatistics" ("LevelId") '
+                 'WHERE "RecalculateAt" IS NOT NULL OR "Version" <> 4 OR "Version" IS NULL;\n'
+                 'CREATE INDEX IF NOT EXISTS "IX_Reimagined_UserStatistics_Due2" ON "GameUserStatistics" ("UserId") '
+                 'WHERE "RecalculateAt" IS NOT NULL OR "Version" <> 2 OR "Version" IS NULL;\n')
+# PostgreSQL's defaults (128 MB of cache) are far too small for a 10 GB database; these take effect on the next start.
+TUNING = ("shared_buffers = '3GB'", "effective_cache_size = '10GB'", "work_mem = '32MB'", "maintenance_work_mem = '512MB'",
+          "random_page_cost = 1.1", "jit = off", "max_parallel_workers_per_gather = 4")
 
 
 def say(text):
@@ -410,6 +424,9 @@ def load(paths, args):
         raise SystemExit(f'PostgreSQL stopped the load (nothing was kept in {args.into}\'s tables)')
     for name in ('levels.tsv', 'level_statistics.tsv', 'users.tsv', 'user_statistics.tsv'):
         (Path(args.work) / name).unlink(missing_ok=True)
+    for setting in TUNING:
+        db.query(f'ALTER SYSTEM SET {setting}', 'postgres')
+    db.query('SELECT pg_reload_conf()', 'postgres')
     size = db.query(f"SELECT pg_size_pretty(pg_database_size('{args.into}'))", 'postgres')[0][0]
     say(f'Done: {args.into} is {size}. Stop Refresh, then: python server/windows/archive_catalog.py swap')
 
