@@ -88,6 +88,11 @@ def stamp(moment):
     return moment.isoformat()
 
 
+def count32(value):
+    """A count for Refresh's integer columns: the archive has a few impossible ones (4,000,000,000 thumbs)."""
+    return max(-2**31, min(2**31 - 1, int(value or 0)))
+
+
 def object_id(name):
     """A stable 12-byte ObjectId for a creator: the archive's date, then a hash of the name."""
     return '%08x' % int(ARCHIVE_DATE.timestamp()) + hashlib.sha1(('archive:' + name).encode()).hexdigest()[:16]
@@ -125,8 +130,27 @@ def load(paths, args):
 
     if db.query(f"SELECT 1 FROM pg_database WHERE datname='{args.into}'", 'postgres'):
         raise SystemExit(f'{args.into} already exists: drop it first (DROP DATABASE "{args.into}")')
-    say(f'Copying the server\'s database into {args.into} (Refresh must not be writing to it)')
-    db.query(f'CREATE DATABASE "{args.into}" OWNER refresh TEMPLATE refresh', 'postgres')
+    # A copy of the server's database as it is now (pg_dump works while Refresh runs; what happens on the server
+    # after this is not in the copy)
+    say(f'Copying the server\'s database into {args.into}')
+    db.query(f'CREATE DATABASE "{args.into}" OWNER refresh', 'postgres')
+    env = dict(os.environ, PGPASSWORD=db.password)
+    connect = ['-h', '127.0.0.1', '-p', str(private_server.DB_PORT), '-U', 'postgres']
+    dump = subprocess.Popen([paths.pg('pg_dump'), *connect, '--no-owner', 'refresh'], stdout=subprocess.PIPE, env=env,
+                            creationflags=private_server.NO_WINDOW)
+    restore = subprocess.run([paths.pg('psql'), *connect, '-q', '-v', 'ON_ERROR_STOP=1', '-d', args.into],
+                             stdin=dump.stdout, env=env, capture_output=True, creationflags=private_server.NO_WINDOW)
+    dump.stdout.close()
+    if dump.wait() != 0 or restore.returncode != 0:
+        raise SystemExit(f'Copying the database failed: {restore.stderr.decode("utf-8", "replace")[-400:]}')
+    # The copy's tables belong to Refresh's role, as in the original
+    db.query("DO $$ DECLARE r record; BEGIN "
+             "FOR r IN SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+             "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'S', 'v', 'm') LOOP "
+             "EXECUTE format('ALTER %s public.%I OWNER TO refresh', "
+             "CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' "
+             "ELSE 'TABLE' END, r.relname); END LOOP; "
+             "ALTER SCHEMA public OWNER TO refresh; END $$", args.into)
 
     # What is there already
     users = {}  # lower name -> (UserId, Username)
@@ -138,6 +162,7 @@ def load(paths, args):
     taken_ids = {int(level[0]) for level in levels}
     existing_roots = {level[1]: level for level in levels}
     server_ids = {uid for lower, (uid, name) in users.items() if SERVER_ACCOUNTS.fullmatch(name) or name in made}
+    names_by_id = {uid: name for lower, (uid, name) in users.items()}
 
     # Real dates: levels the archive saved only partly (got = 2) have none, but level IDs were given out in time
     # order, so theirs is estimated from the nearest level before them that has one.
@@ -195,7 +220,7 @@ def load(paths, args):
         count, first, last = per_creator.get(name, (0, None, None))
         joined, seen = stamp(when(first)), stamp(when(last or first))
         p = profile
-        user_stats_rows.write(row(user_id, hearts or 0, 0, count, 0, 0, 0, 0, 0, 0, USER_STATISTICS_VERSION, 0, 0))
+        user_stats_rows.write(row(user_id, count32(hearts), 0, count, 0, 0, 0, 0, 0, 0, USER_STATISTICS_VERSION, 0, 0))
         user_rows.write(row(user_id, name, lower, False, False, p['IconHash'], '0', '0', '0', 0, 0,
                             BIOGRAPHY.format(name=name), p['LocationX'], p['LocationY'], joined, '0',
                             p['Lbp2PlanetsHash'], p['Lbp3PlanetsHash'], '0', p['YayFaceHash'], p['BooFaceHash'], '0',
@@ -264,10 +289,13 @@ def load(paths, args):
             skipped += 1
             continue
         user_id = owner.get(creator)
-        if root_hash in existing_roots:
-            level_id, _, publisher, _ = existing_roots[root_hash]
-            if user_id and (publisher in server_ids or publisher == ''):
-                handed.append((int(level_id), user_id, creator))
+        # A level imported here before is this slot only if the creator matches too: other slots with the same
+        # level file are copies others published, each a level of its own.
+        here = existing_roots.get(root_hash)
+        if here and creator and creator == (here[3] or names_by_id.get(here[2])):
+            del existing_roots[root_hash]
+            if user_id and (here[2] in server_ids or here[2] == ''):
+                handed.append((int(here[0]), user_id, creator))
             continue
         first = first or estimated(slot_id)
         published, updated = when(first), when(max(last or 0, first or 0))
@@ -277,9 +305,12 @@ def load(paths, args):
                   stamp(published) if pick else None, False, None, 0, bool(locked), bool(sub), bool(shareable),
                   False, float(hearts or 0), user_id, creator, user_id is None, game_version(game),
                   {'versus': 1, 'cutscene': 2}.get((kind or '').lower(), 0), None, '{}']
-        stats = [None, hearts or 0, plays or 0, unique or 0, completions or 0, reviews or 0, comments or 0,
-                 photos or 0, author_photos or 0, yays or 0, boos or 0, 0, boos or 0, hearts or 0, 0, unique or 0,
-                 yays or 0, None, LEVEL_STATISTICS_VERSION, (yays or 0) - (boos or 0), 0, '{}']
+        hearts, plays, unique, completions, reviews, comments, photos, author_photos, yays, boos = (
+            count32(v) for v in (hearts, plays, unique, completions, reviews, comments, photos, author_photos, yays,
+                                 boos))
+        values[22] = float(hearts)
+        stats = [None, hearts, plays, unique, completions, reviews, comments, photos, author_photos, yays, boos, 0,
+                 boos, hearts, 0, unique, yays, None, LEVEL_STATISTICS_VERSION, count32(yays - boos), 0, '{}']
         if slot_id in taken_ids or slot_id <= 0:
             late.append((values, stats))
             continue
