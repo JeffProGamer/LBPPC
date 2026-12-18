@@ -2070,10 +2070,8 @@ class Launcher(tk.Tk):
             # LBPPC as a whole is a beta ('0.1.6 beta'); a test build's version says so already ('0.1.6-beta1').
             TitleBar(self, self.scene, f'{reimagined_badge.TITLE} {reimagined_badge.SHOWN_VERSION}  \u00b7  ' +
                      (VERSION if 'beta' in VERSION else t('{version} beta', version=VERSION)), self.close)
-        # LBP3 Reimagined: the game's version badge, played once over the banner's top-left (Extras > Replay badge).
-        self.badge = reimagined_badge.BadgePreview(self.scene, 14, TITLE_HEIGHT + 10)
-        if ini_values().get('reimagined_badge', '1') != '0':
-            self.after(400, self.badge.play)
+        # LBP3 Reimagined: the version badge is the game's only (Insert > Game); the launcher doesn't show it.
+        self.badge = None
         self.friends = FriendsPanel(self, self.SIDE_X, self.GAME_Y, self.SIDE_W, self.ONLINE_Y + 202 - self.GAME_Y)
         self.controls = ControlsPage(self, self.PANEL_X, self.GAME_Y, self.PANEL_W, self.ONLINE_Y + 202 - self.GAME_Y)
         self.debug = DebugPage(self, self.PANEL_X, self.GAME_Y, self.PANEL_W, self.ONLINE_Y + 202 - self.GAME_Y)
@@ -3760,11 +3758,8 @@ class ExtrasPage:
         scene.widget(box, right, gy + 64, half, 28)
         launcher.text(right + 2, gy + 98, launcher.fit(t('The look of the Insert menu and the stats.'), half),
                       HINT_FONT, MUTED, 'nw')
-        # LBP3 Reimagined: plays the version badge again (in the game: Insert > Game > Replay badge).
-        Tab(scene, t('Replay badge'), lambda: getattr(launcher, 'badge', None) and launcher.badge.play(),
-            right, gy + 140, 'w', size=13, tilt=-2)
         # LBP3 Reimagined: the archived levels' cache (cap, pins, favourites, starter pack; level_cache_window.py).
-        Tab(scene, t('Level cache'), self.open_level_cache, right + 150, gy + 140, 'w', size=13, tilt=2)
+        Tab(scene, t('Level cache'), self.open_level_cache, right, gy + 140, 'w', size=13, tilt=-2)
         # The status line just under the last panel
         self.status = launcher.text(x + 22, gy + game_h + 10, t('Insert in the game changes these while you play.'),
                                     HINT_FONT, MUTED, 'nw', width=w - 44)

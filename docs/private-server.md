@@ -82,6 +82,13 @@ python server/windows/archive_catalog.py swap
 `swap --back` returns to the old database. Refresh needs `refresh/reimagined-archive.patch` with it (archived levels
 are left out of the Cool Levels job, which would otherwise score all of them every 10 minutes).
 
+## The giveaway level (LBP3 Reimagined)
+
+Every `private_server.py start` runs `server/windows/reimagined_feed.py`: the level the manifest names as
+`giveaway_level` (`FOR PS4/manifest.json`, served by Refresh's manifest store) is published by the server's own
+account, `LBP3Reimagined`, and made a Team Pick, so it is in Team Picks and in the game's news. When the manifest
+names another giveaway level, the old one stops being featured. It can also be run by hand.
+
 ## Importing levels
 
 Find levels by name, then import them by the id in the first column (or a `https://zaprit.fish/slot/<id>` address):

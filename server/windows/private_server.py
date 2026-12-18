@@ -315,6 +315,15 @@ def start(paths, args):
         command = [str(quiet if quiet.is_file() and not args.console else python), '-u',
                    str(Path(__file__).with_name('archive_proxy.py')), str(paths.root)]
         wait_for(launch(paths, 'proxy', command, Path(__file__).parent, args.console), REFRESH_PORT, 'proxy', paths, 30)
+    # LBP3 Reimagined: the manifest's giveaway level, published and a Team Pick (never stops the start)
+    try:
+        feed = subprocess.run([sys.executable, str(Path(__file__).with_name('reimagined_feed.py'))],
+                              capture_output=True, text=True, timeout=600, creationflags=NO_WINDOW)
+        lines = (feed.stdout + feed.stderr).strip().splitlines()
+        if lines:
+            say(lines[-1])
+    except (OSError, subprocess.SubprocessError) as error:
+        say(f'Giveaway level not featured: {error}')
     say(f'Ready: http://127.0.0.1:{REFRESH_PORT}. In LBPPC: lbppc.ini private_server=http://127.0.0.1:{REFRESH_PORT} '
         '(docs/private-server.md).')
 
