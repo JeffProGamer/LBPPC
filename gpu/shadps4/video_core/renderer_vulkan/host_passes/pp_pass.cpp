@@ -19,7 +19,7 @@ namespace Vulkan::HostPasses {
 void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format, bool ssr) {
     has_ssr = ssr;
     push_size = ssr ? u32(sizeof(Settings)) : BaseSettingsSize;
-    boost::container::static_vector<vk::DescriptorSetLayoutBinding, 2> bindings{
+    boost::container::static_vector<vk::DescriptorSetLayoutBinding, 4> bindings{
         {
             .binding = 0,
             .descriptorType = vk::DescriptorType::eCombinedImageSampler,
@@ -27,13 +27,15 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
             .stageFlags = vk::ShaderStageFlagBits::eFragment,
         },
     };
-    if (ssr) { // LBP3 Reimagined: the scene depth
-        bindings.push_back({
-            .binding = 1,
-            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-            .descriptorCount = 1,
-            .stageFlags = vk::ShaderStageFlagBits::eFragment,
-        });
+    if (ssr) { // LBP3 Reimagined: the scene depth, the frame before its UI
+        for (u32 b : {1u, 2u, 3u}) {
+            bindings.push_back({
+                .binding = b,
+                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                .descriptorCount = 1,
+                .stageFlags = vk::ShaderStageFlagBits::eFragment,
+            });
+        }
     }
 
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci{
@@ -55,7 +57,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     ASSERT(vs_module);
     SetObjectName(device, vs_module, "fs_tri.vert");
 
-    const auto& fs_module = CompileSPV(ssr ? POST_PROCESS_SSR_FRAG : POST_PROCESS_FRAG, device);
+    const auto& fs_module = CompileSPV(ssr ? std::span<const u32>(POST_PROCESS_SSR_FRAG) : std::span<const u32>(POST_PROCESS_FRAG), device);
     ASSERT(fs_module);
     SetObjectName(device, fs_module, "post_process.frag");
 
@@ -194,7 +196,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
 
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                                 vk::Extent2D input_size, Frame& frame, Settings settings,
-                                vk::ImageView depth) {
+                                vk::ImageView depth, vk::ImageView hudless, vk::ImageView unscaled) {
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
         cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
             .pLabelName = "Host/Post processing",
@@ -241,7 +243,19 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .imageView = depth ? depth : input,
         .imageLayout = depth ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal,
     };
-    boost::container::static_vector<vk::WriteDescriptorSet, 2> set_writes{
+    if (!unscaled) hudless = vk::ImageView{}; // both or neither: the UI is where they differ
+    settings.has_hudless = hudless ? 1.0f : 0.0f;
+    vk::DescriptorImageInfo unscaled_info{
+        .sampler = *sampler,
+        .imageView = unscaled ? unscaled : input,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    vk::DescriptorImageInfo hudless_info{
+        .sampler = *sampler,
+        .imageView = hudless ? hudless : input,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    boost::container::static_vector<vk::WriteDescriptorSet, 4> set_writes{
         vk::WriteDescriptorSet{
             .dstSet = VK_NULL_HANDLE,
             .dstBinding = 0,
@@ -259,6 +273,22 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
             .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eCombinedImageSampler,
             .pImageInfo = &depth_info,
+        });
+        set_writes.push_back(vk::WriteDescriptorSet{
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 2,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .pImageInfo = &hudless_info,
+        });
+        set_writes.push_back(vk::WriteDescriptorSet{
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 3,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .pImageInfo = &unscaled_info,
         });
     }
 

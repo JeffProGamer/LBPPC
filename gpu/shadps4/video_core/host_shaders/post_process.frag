@@ -9,6 +9,8 @@ layout (location = 0) out vec4 color;
 layout (binding = 0) uniform sampler2D texSampler;
 #ifdef REIMAGINED_SSR
 layout (binding = 1) uniform sampler2D depthSampler; // the scene's depth (frame generation's copy), render size
+layout (binding = 2) uniform sampler2D hudlessSampler; // the same frame before the game's UI (frame generation's copy)
+layout (binding = 3) uniform sampler2D unscaledSampler; // this frame before upscaling (the copy's size)
 #endif
 
 layout (push_constant) uniform settings {
@@ -28,11 +30,16 @@ layout (push_constant) uniform settings {
     // a REFLECTION chip's object: its box on screen (uv), the finish's strength (0: off), round (1) or boxy (0)
     float refl_x0, refl_y0, refl_x1, refl_y1;
     float refl_strength, refl_round;
+    // the colour the sun pass's contact shadows darken toward (0,0,0: plain darkening)
+    float sun_shadow_r, sun_shadow_g, sun_shadow_b;
 #ifdef REIMAGINED_SSR
     float refl_plane_z;  // the mirror's front plane, world z (it faces the camera)
     float refl_ssr;      // 1: march the scene depth (a depth copy is bound)
-    float refl_pad0, refl_pad1;
-    mat4 vp;             // the level's view-projection, uploaded row by row: clip = vec4(p, 1) * vp
+    float has_hudless;   // 1: hudlessSampler holds this frame without its UI
+    float refl_debug;    // 2: a diagnostic picture (reimagined_refl_debug.txt): red where the mirror's rays hit, the
+                         // world grid the depth gives in green/blue (straight, still bands when depth and camera agree)
+    float pad0;          // pp_pass.h Settings::pad0: the matrices start at 112
+    mat4 vp;            // the level's view-projection, uploaded row by row: clip = vec4(p, 1) * vp
     mat4 inv_vp;         // its inverse: world = ndc * inv_vp
 #endif
 } pp;
@@ -59,6 +66,39 @@ vec3 degamma(vec3 rgb) {
 vec3 fetch_linear(vec2 at) {
     vec3 rgb = texture(texSampler, at).rgb;
     return pp.srgb_input ? degamma(rgb) : rgb;
+}
+
+// LBP3 Reimagined: the game's scene without its UI (menus, Popit, prompts, the HUD) where frame generation captured
+// it, else the finished frame; the effects read the scene through this, so the UI is never reflected or lit.
+vec3 scene_linear(vec2 at) {
+#ifdef REIMAGINED_SSR
+    if (pp.has_hudless > 0.5) {
+        vec3 rgb = texture(hudlessSampler, at).rgb;
+        return pp.srgb_input ? degamma(rgb) : rgb;
+    }
+#endif
+    return fetch_linear(at);
+}
+
+// How much of this pixel is the game's UI: where the frame and its copy before the UI differ (widened by a pixel,
+// so anti-aliased edges count too). 0 without the copy.
+float ui_amount() {
+#ifdef REIMAGINED_SSR
+    if (pp.has_hudless > 0.5) {
+        // the frame and its copy without UI, both before upscaling (the same size): identical outside the UI, so even
+        // faint, see-through UI (the Popit's panels) differs; a pixel and its 8 neighbours (the UI's soft edges)
+        vec2 texel = 1.0 / vec2(textureSize(unscaledSampler, 0));
+        float diff = 0.0;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                vec2 at = uv + vec2(x, y) * texel * 1.5;
+                vec3 d = abs(texture(unscaledSampler, at).rgb - texture(hudlessSampler, at).rgb);
+                diff = max(diff, max(d.r, max(d.g, d.b)));
+            }
+        return smoothstep(1.0 / 255.0, 4.0 / 255.0, diff);
+    }
+#endif
+    return 0.0;
 }
 
 float luma(vec3 rgb) {
@@ -91,7 +131,7 @@ vec3 sun_raycast(vec3 base) {
         if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) {
             shafts += decay * 0.6; // past the edge: open sky
         } else {
-            shafts += decay * smoothstep(threshold, 1.0, luma(fetch_linear(at)));
+            shafts += decay * smoothstep(threshold, 1.0, luma(scene_linear(at)));
         }
         decay *= falloff;
     }
@@ -111,12 +151,14 @@ vec3 sun_raycast(vec3 base) {
     float occlusion = 0.0;
     for (int i = 1; i <= shadow_steps; ++i) {
         float t = (float(i) - jitter) / float(shadow_steps);
-        vec3 s = fetch_linear(uv + dir * reach * t);
+        vec3 s = scene_linear(uv + dir * reach * t);
         occlusion += smoothstep(0.08, 0.5, base_l - luma(s)) * (1.0 - t * mix(0.9, 0.4, pp.sun_softness));
     }
     occlusion = clamp(occlusion / float(shadow_steps), 0.0, 1.0) * mix(0.45, 0.25, pp.sun_softness);
 
-    vec3 lit = base * (1.0 - occlusion * min(pp.sun_intensity, 1.0));
+    // shadowed pixels darken toward the shadow tint (black: the plain darkening), not just toward black
+    vec3 shade = mix(vec3(1.0), vec3(pp.sun_shadow_r, pp.sun_shadow_g, pp.sun_shadow_b), occlusion * min(pp.sun_intensity, 1.0));
+    vec3 lit = base * shade;
     lit += sun_color * (shafts * pp.sun_intensity + haze * pp.sun_intensity);
     return lit;
 }
@@ -150,7 +192,7 @@ vec3 emitter_raycast(vec3 base) {
     for (float i = 0.0; i < steps; i += 1.0) {
         at += step_uv;
         if (all(greaterThanEqual(at, vec2(0.0))) && all(lessThanEqual(at, vec2(1.0)))) {
-            vec3 s = fetch_linear(at);
+            vec3 s = scene_linear(at);
             vec2 ds = vec2((at.x - src.x) * aspect, at.y - src.y);
             float disc = exp(-dot(ds, ds) / (radius * radius));
             float lit_map = (1.6 * disc + 0.35 * smoothstep(threshold, 1.0, luma(s))) * (1.0 - 0.9 * occluder(s));
@@ -182,8 +224,12 @@ vec3 emitter_raycast(vec3 base) {
         float ring = smoothstep(1.0, 0.7, rg) * (0.35 + 0.65 * smoothstep(0.4, 0.95, rg));
         ghosts += ghost_tint[g] * ring;
     }
+    // The light belongs to the game's picture: as its object leaves the view, the whole effect fades out (no glare
+    // shining in from the edge of the screen for a light that is not in view).
+    float inside = min(min(src.x, 1.0 - src.x), min(src.y, 1.0 - src.y));
+    float in_view = smoothstep(-0.06, 0.03, inside);
     vec3 glow = light * (shafts * 1.2 + core * 3.0 + bloom + star * 0.9) + ghosts * 0.07 * on_screen;
-    return base + glow * k;
+    return base + glow * k * in_view;
 }
 
 // LBP3 Reimagined: a REFLECTION chip's object gets a mirror finish: inside its outline (an ellipse when it is round,
@@ -194,25 +240,68 @@ vec3 emitter_raycast(vec3 base) {
 // mirror's front plane (normal toward the camera, +z); marched with growing steps until it passes behind what the
 // depth holds there, refined by bisection; the colour there. Only what is on screen can be reflected: a ray that
 // leaves the screen or finds nothing returns 0 weight.
+// The depth buffer's format, chosen once per frame (choose_depth_mode): 0: z = d, 1: z = 2d - 1 (the PS4's usual
+// viewport), 2: z = 1 - d, 3: z = 1 - 2d (reversed). The convention argument below is kept for the probes.
+int g_depth_mode = 1;
+float ndc_z(float d) {
+    return g_depth_mode == 0 ? d : g_depth_mode == 1 ? d * 2.0 - 1.0 : g_depth_mode == 2 ? 1.0 - d : 1.0 - 2.0 * d;
+}
 vec3 world_at(vec2 at, float depth, bool minus_one_to_one) {
-    float z = minus_one_to_one ? depth * 2.0 - 1.0 : depth;
+    float z = ndc_z(depth);
     vec4 w = vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, z, 1.0) * pp.inv_vp;
     return w.xyz / w.w;
 }
+vec4 ssr_ray(vec3 p, vec3 r, float jitter, bool mo, float face_z);
+// Which format puts the mirror's own face where its object is: five points across the mirror (the same for every
+// pixel, so the whole frame agrees).
+void choose_depth_mode() {
+    vec2 lo = vec2(pp.refl_x0, pp.refl_y0), hi = vec2(pp.refl_x1, pp.refl_y1);
+    const vec2 pts[5] = vec2[5](vec2(0.5), vec2(0.25, 0.3), vec2(0.75, 0.3), vec2(0.25, 0.7), vec2(0.75, 0.7));
+    float best = 1e30;
+    int best_mode = 1;
+    for (int m = 0; m < 4; ++m) {
+        g_depth_mode = m;
+        float err = 0.0;
+        for (int i = 0; i < 5; ++i) {
+            vec2 at = clamp(mix(lo, hi, pts[i]), vec2(0.0), vec2(1.0));
+            vec3 w = world_at(at, texture(depthSampler, at).r, false);
+            float e = abs(w.z - pp.refl_plane_z);
+            err += (e == e) ? min(e, 1e6) : 1e6; // NaN: the format does not fit
+        }
+        if (err < best) { best = err; best_mode = m; }
+    }
+    g_depth_mode = best_mode;
+}
 vec4 ssr(vec2 at) {
-    float d = texture(depthSampler, at).r;
-    // which depth convention puts this mirror pixel on its plane (0..1 or -1..1)
-    vec3 pa = world_at(at, d, false), pb = world_at(at, d, true);
-    bool mo = abs(pb.z - pp.refl_plane_z) < abs(pa.z - pp.refl_plane_z);
-    vec3 near_p = world_at(at, mo ? 0.0 : 0.0, mo), far_p = world_at(at, 1.0, mo);
+    choose_depth_mode(); // only mirror pixels pay for it
+    // The PS4's depth is 0..1 (as Vulkan's). Not guessed per pixel: a glass mirror holds the depth of what is behind
+    // it, and a per-pixel guess flipped between conventions there (blotches).
+    const bool mo = false;
+    // two points on the pixel's ray (mid depths: safe with reversed or infinite depth), ordered away from the camera
+    vec3 near_p = world_at(at, 0.25, mo), far_p = world_at(at, 0.75, mo);
+    if ((vec4(far_p, 1.0) * pp.vp).w < (vec4(near_p, 1.0) * pp.vp).w) { vec3 t = near_p; near_p = far_p; far_p = t; }
     vec3 view = normalize(far_p - near_p);
     if (abs(view.z) < 1e-4) return vec4(0.0);
-    // where the pixel's ray meets the mirror's plane (steadier than the depth itself)
-    vec3 p = near_p + view * ((pp.refl_plane_z - near_p.z) / view.z);
-    vec3 r = reflect(view, vec3(0.0, 0.0, 1.0));
-    float len = 24.0, travelled = 0.0;
+    // The mirror's real front face: the depth here when it lies near the object's plane (an opaque or glass object
+    // writes its depth; the object's origin is its middle, not its face), else the object's plane. Starting on the
+    // face keeps the rays from finding the face itself.
+    vec3 surface = world_at(at, texture(depthSampler, at).r, mo);
+    float face_z = abs(surface.z - pp.refl_plane_z) < 600.0 ? surface.z : pp.refl_plane_z;
+    vec3 p = near_p + view * ((face_z - near_p.z) / view.z);
+    vec3 r = reflect(view, vec3(0.0, 0.0, -sign(view.z)));  // the face toward the camera
+    // two rays per pixel with opposite per-pixel offsets on the first step (interleaved gradient noise), averaged:
+    // step banding becomes fine grain, and half of it cancels
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec4 h1 = ssr_ray(p, r, jitter, mo, face_z), h2 = ssr_ray(p, r, fract(jitter + 0.5), mo, face_z);
+    float w = h1.a + h2.a;
+    if (w <= 0.0) return vec4(0.0);
+    return vec4((h1.rgb * h1.a + h2.rgb * h2.a) / w, w * 0.5);
+}
+
+vec4 ssr_ray(vec3 p, vec3 r, float jitter, bool mo, float face_z) {
+    float len = 12.0, travelled = 4.0 + jitter * 12.0;
     vec3 prev = p;
-    for (int i = 0; i < 28; ++i) {
+    for (int i = 0; i < 40; ++i) {
         travelled += len;
         vec3 q = p + r * travelled;
         vec4 c = vec4(q, 1.0) * pp.vp;
@@ -220,12 +309,16 @@ vec4 ssr(vec2 at) {
         vec2 s = c.xy / c.w;
         vec2 uq = vec2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
         if (any(lessThan(uq, vec2(0.0))) || any(greaterThan(uq, vec2(1.0)))) break;
-        float scene_w = (vec4(world_at(uq, texture(depthSampler, uq).r, mo), 1.0) * pp.vp).w;
-        float thickness = 60.0 + len * 1.5;
-        if (scene_w < c.w && c.w - scene_w < thickness) {
+        vec3 scene_p = world_at(uq, texture(depthSampler, uq).r, mo);
+        // the mirror's own face is not something it reflects
+        bool self_hit = abs(scene_p.z - face_z) < 40.0 && uq.x >= pp.refl_x0 && uq.x <= pp.refl_x1 &&
+                        uq.y >= pp.refl_y0 && uq.y <= pp.refl_y1;
+        float scene_w = (vec4(scene_p, 1.0) * pp.vp).w;
+        float thickness = 40.0 + len;
+        if (!self_hit && scene_w < c.w && c.w - scene_w < thickness) {
             // bisect between the last miss and this hit
             vec3 a = prev, b = q;
-            for (int k = 0; k < 5; ++k) {
+            for (int k = 0; k < 6; ++k) {
                 vec3 m = (a + b) * 0.5;
                 vec4 cm = vec4(m, 1.0) * pp.vp;
                 vec2 um = vec2(cm.x / cm.w * 0.5 + 0.5, 0.5 - cm.y / cm.w * 0.5);
@@ -235,13 +328,59 @@ vec4 ssr(vec2 at) {
             vec4 cb = vec4(b, 1.0) * pp.vp;
             vec2 ub = vec2(cb.x / cb.w * 0.5 + 0.5, 0.5 - cb.y / cb.w * 0.5);
             vec2 edge = min(ub, 1.0 - ub);
-            float fade = smoothstep(0.0, 0.08, min(edge.x, edge.y)) * (1.0 - float(i) / 28.0);
-            return vec4(fetch_linear(ub), fade);
+            // fade at the screen edges, with distance, and where the hit is a thick guess rather than a surface
+            float sw_b = (vec4(world_at(ub, texture(depthSampler, ub).r, mo), 1.0) * pp.vp).w;
+            float sure = 1.0 - smoothstep(0.3, 1.0, abs(cb.w - sw_b) / thickness);
+            float fade = smoothstep(0.0, 0.12, min(edge.x, edge.y)) * (1.0 - smoothstep(20.0, 40.0, float(i))) * sure;
+            // a small cross of taps around the hit: polished, not grainy
+            vec2 tx = 1.5 / vec2(textureSize(texSampler, 0));
+            vec3 col = scene_linear(ub) * 0.4 +
+                       (scene_linear(clamp(ub + vec2(tx.x, 0.0), 0.0, 1.0)) + scene_linear(clamp(ub - vec2(tx.x, 0.0), 0.0, 1.0)) +
+                        scene_linear(clamp(ub + vec2(0.0, tx.y), 0.0, 1.0)) + scene_linear(clamp(ub - vec2(0.0, tx.y), 0.0, 1.0))) * 0.15;
+            return vec4(col, fade);
         }
         prev = q;
-        len *= 1.22;
+        len *= 1.14;
     }
     return vec4(0.0);
+}
+#endif
+
+#ifdef REIMAGINED_SSR
+// Diagnostic views of one ray (reimagined_refl_debug.txt "debug3".."debug6"):
+// 3: the reflected direction (rgb = r * 0.5 + 0.5); 4: red = the face from depth (not the object's plane), green =
+// how far the depth is from the plane (/600), blue = the view looks toward -z; 5: where the ray is on screen after
+// 400 units (red/green = uv, blue = in front of the camera); 6: red = the ray ever passed behind the depth, green =
+// within the thickness, blue = it left the screen.
+vec3 ssr_probe(vec2 at, int mode) {
+    const bool mo = false;
+    vec3 near_p = world_at(at, 0.25, mo), far_p = world_at(at, 0.75, mo);
+    if ((vec4(far_p, 1.0) * pp.vp).w < (vec4(near_p, 1.0) * pp.vp).w) { vec3 t = near_p; near_p = far_p; far_p = t; }
+    vec3 view = normalize(far_p - near_p);
+    vec3 surface = world_at(at, texture(depthSampler, at).r, mo);
+    bool from_depth = abs(surface.z - pp.refl_plane_z) < 600.0;
+    float face_z = from_depth ? surface.z : pp.refl_plane_z;
+    vec3 p = near_p + view * ((face_z - near_p.z) / view.z);
+    vec3 r = reflect(view, vec3(0.0, 0.0, -sign(view.z)));
+    if (mode == 3) return r * 0.5 + 0.5;
+    if (mode == 4) return vec3(from_depth ? 1.0 : 0.0, clamp(abs(surface.z - pp.refl_plane_z) / 600.0, 0.0, 1.0), view.z < 0.0 ? 1.0 : 0.0);
+    if (mode == 5) {
+        vec4 c = vec4(p + r * 400.0, 1.0) * pp.vp;
+        vec2 u = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        return vec3(clamp(u, 0.0, 1.0), c.w > 1.0 ? 1.0 : 0.0);
+    }
+    float behind = 0.0, within = 0.0, left = 0.0, len = 12.0, travelled = 4.0;
+    for (int i = 0; i < 40; ++i) {
+        travelled += len;
+        vec4 c = vec4(p + r * travelled, 1.0) * pp.vp;
+        if (c.w <= 1.0) { left = 0.5; break; }
+        vec2 u = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0)))) { left = 1.0; break; }
+        float sw = (vec4(world_at(u, texture(depthSampler, u).r, mo), 1.0) * pp.vp).w;
+        if (sw < c.w) { behind = 1.0; if (c.w - sw < 40.0 + len) within = 1.0; }
+        len *= 1.14;
+    }
+    return vec3(behind, within, left);
 }
 #endif
 
@@ -271,7 +410,7 @@ vec3 mirror_finish(vec3 base) {
     {
         vec2 mirrored = vec2(uv.x, lo.y - below);    // the picture that far above the edge
         vec3 refl = vec3(0.0);
-        for (int i = -2; i <= 2; ++i) refl += fetch_linear(clamp(mirrored + vec2(float(i) * 2.0 * texel.x, 0.0), 0.0, 1.0));
+        for (int i = -2; i <= 2; ++i) refl += scene_linear(clamp(mirrored + vec2(float(i) * 2.0 * texel.x, 0.0), 0.0, 1.0));
         refl *= 0.2;
         float fade = exp(-below / box.y * 2.0);       // strongest near the top edge
         float amount = pp.refl_strength * (0.3 + 0.7 * fade);
@@ -281,24 +420,37 @@ vec3 mirror_finish(vec3 base) {
     return mix(base, polished + vec3(gloss), mask);
 }
 
+// The REFLECTION finish and the RAYCAST light on the scene; the game's UI is left exactly as it was drawn.
+vec3 reimagined(vec3 base) {
+#ifdef REIMAGINED_SSR
+    if (pp.refl_debug > 1.5 && pp.refl_ssr > 0.5) {
+        choose_depth_mode();
+        vec3 wp = world_at(uv, texture(depthSampler, uv).r, false);
+        vec2 lo = vec2(pp.refl_x0, pp.refl_y0), hi = vec2(pp.refl_x1, pp.refl_y1);
+        bool in_mirror = all(greaterThanEqual(uv, lo)) && all(lessThanEqual(uv, hi));
+        float hit = in_mirror ? ssr(uv).a : 0.0;
+        if (in_mirror && pp.refl_debug > 2.5) return ssr_probe(uv, int(pp.refl_debug + 0.5));
+        if (in_mirror) return vec3(hit, 0.0, 0.0); // red: the rays found something, black: they did not
+        return vec3(0.0, fract(wp.x / 400.0) * 0.7, fract(wp.y / 400.0) * 0.7);
+    }
+#endif
+    if (pp.refl_strength <= 0.0 && pp.sun_intensity <= 0.0) return base;
+    float ui = ui_amount();
+    if (ui >= 1.0) return base;
+    vec3 lit = base;
+    if (pp.refl_strength > 0.0) lit = mirror_finish(lit);
+    if (pp.sun_intensity > 0.0) lit = pp.sun_mode > 0.5 ? emitter_raycast(lit) : sun_raycast(lit);
+    return mix(lit, base, ui);
+}
+
 void main() {
     vec4 color_linear = texture(texSampler, uv);
     if (pp.hdr) {
         color = color_linear;
-        if (pp.refl_strength > 0.0) {
-            color.rgb = mirror_finish(color.rgb);
-        }
-        if (pp.sun_intensity > 0.0) {
-            color.rgb = pp.sun_mode > 0.5 ? emitter_raycast(color.rgb) : sun_raycast(color.rgb);
-        }
+        color.rgb = reimagined(color.rgb);
     } else {
         if (pp.srgb_input) color_linear.rgb = degamma(color_linear.rgb);
-        if (pp.refl_strength > 0.0) {
-            color_linear.rgb = mirror_finish(color_linear.rgb);
-        }
-        if (pp.sun_intensity > 0.0) {
-            color_linear.rgb = pp.sun_mode > 0.5 ? emitter_raycast(color_linear.rgb) : sun_raycast(color_linear.rgb);
-        }
+        color_linear.rgb = reimagined(color_linear.rgb);
         color = vec4(gamma(color_linear.rgb), color_linear.a);
     }
 }

@@ -572,6 +572,62 @@ static ABI int32_t jpeg_decode(void *handle,const JpegDecodeParam *param,JpegIma
 }
 /* compression_ratio 1 (least) .. 255 (most) as JPEG quality 95 .. 20; 0 means the default, 85. */
 static int jpeg_quality(uint8_t ratio) { return ratio ? 95-(int)ratio*75/255 : 85; }
+/* LBP3 Reimagined: the game shows a photo from its own copy of the pixels, made before it saves the JPEG: the RAYCAST
+ * light drawn on the photo (bbgpu_photo_effects) reaches it here. The game's memory is searched for copies of the photo
+ * as it was (a row with the most detail, then every row checked), and each is overwritten with the finished photo
+ * (a texture already made from one is reloaded: the GPU layer watches those pages). */
+static int photo_copies_update(const uint8_t *original,const uint8_t *finished,uint32_t w,uint32_t h,uint32_t pitch,uint64_t *places,int max_places) {
+#ifdef _WIN32
+    const size_t row_bytes=(size_t)w*4;
+    /* the row (and 64-pixel window) with the most change in it: a key no plain area shares */
+    uint32_t key_y=0, key_x=0; uint64_t key_score=0;
+    for (uint32_t y=0;y<h;y+=4) {
+        const uint8_t *r=original+(size_t)y*pitch;
+        for (uint32_t x=0;x+64<=w;x+=32) {
+            uint64_t sc=0;
+            for (uint32_t i=1;i<64;++i) for (int c=0;c<3;++c) sc+=(uint64_t)abs((int)r[(x+i)*4+c]-(int)r[(x+i-1)*4+c]);
+            if (sc>key_score) { key_score=sc; key_y=y; key_x=x; }
+        }
+    }
+    if (key_score<200) return 0; /* a plain photo: no key to find it by */
+    const uint8_t *key=original+(size_t)key_y*pitch+(size_t)key_x*4;
+    const size_t key_len=256, key_at=(size_t)key_y*pitch+(size_t)key_x*4;
+    unsigned found=0, updated=0;
+    MEMORY_BASIC_INFORMATION mbi;
+    for (uint8_t *at=(uint8_t *)0x1000000000ull; at<(uint8_t *)0x1100000000ull && VirtualQuery(at,&mbi,sizeof(mbi));
+         at=(uint8_t *)mbi.BaseAddress+mbi.RegionSize) {
+        if (mbi.State!=MEM_COMMIT || !(mbi.Protect&(PAGE_READWRITE|PAGE_READONLY|PAGE_EXECUTE_READWRITE)) || (mbi.Protect&PAGE_GUARD)) continue;
+        uint8_t *lo=(uint8_t *)mbi.BaseAddress, *hi=lo+mbi.RegionSize;
+        for (uint8_t *p=lo; p+key_len<=hi; ) {
+            uint8_t *q=memchr(p,key[0],(size_t)(hi-key_len+1-p));
+            if (!q) break;
+            if (!memcmp(q,key,key_len)) {
+                uint8_t *start=q-key_at;
+                if (start>=lo && start+(size_t)pitch*(h-1)+row_bytes<=hi && start!=finished) {
+                    uint32_t y=0;
+                    for (;y<h;++y) if (memcmp(start+(size_t)y*pitch,original+(size_t)y*pitch,row_bytes)) break;
+                    ++found;
+                    if (y==h) {
+                        bbgpu_invalidate_memory((uint64_t)(uintptr_t)start,(uint64_t)pitch*h); /* the GPU's bytes first */
+                        for (y=0;y<h;++y) memcpy(start+(size_t)y*pitch,finished+(size_t)y*pitch,row_bytes);
+                        bbgpu_invalidate_memory((uint64_t)(uintptr_t)start,(uint64_t)pitch*h); /* its texture reloads */
+                        if (updated<(unsigned)max_places) places[updated]=(uint64_t)(uintptr_t)start;
+                        ++updated;
+                    }
+                }
+            }
+            p=q+1;
+        }
+    }
+    printf("Reimagined: photo: %u copies of it in the game's memory, %u given the RAYCAST light\n",found,updated);
+    fflush(stdout);
+    return (int)(updated<(unsigned)max_places ? updated : (unsigned)max_places);
+#else
+    (void)original; (void)finished; (void)w; (void)h; (void)pitch; (void)places; (void)max_places;
+    return 0;
+#endif
+}
+
 static ABI int32_t jpeg_encode(void *handle,const JpegEncodeParam *param,JpegOutputInfo *output) {
     if (!jpeg_handle_ok(handle)) return JPEG_ENC_INVALID_HANDLE;
     if (!param || !param->image || !param->jpeg) return JPEG_ENC_INVALID_ADDR;
@@ -601,6 +657,50 @@ static ABI int32_t jpeg_encode(void *handle,const JpegEncodeParam *param,JpegOut
             dst[x*3]=r; dst[x*3+1]=g; dst[x*3+2]=b;
         }
     }
+    /* LBP3 Reimagined: a photo of the screen gets the RAYCAST / REFLECTION effects the screen shows (they are added to
+     * the shown picture only, never the game's own; gpu/shim/lbp3_reimagined.cpp) */
+    { /* LBP3 Reimagined diagnostics: which game code saves this picture (return addresses on the stack, game offsets) */
+        const uint64_t *sp=(const uint64_t *)__builtin_frame_address(0);
+        char line[512]; int len=snprintf(line,sizeof(line),"JPEG: %ux%u saved from",w,h);
+        for (int i=0;i<160 && len<(int)sizeof(line)-24;++i) {
+            const uint64_t off=runtime_guest_code_offset(sp[i]);
+            if (off!=(uint64_t)-1) len+=snprintf(line+len,sizeof(line)-len," %#llx",(unsigned long long)off);
+        }
+        printf("%s\n",line); fflush(stdout);
+    }
+    /* the photo as the game made it, to find its other copies (below) */
+    uint8_t *original=(components==3 && (format==JPEG_RGBA || format==JPEG_BGRA)) ? malloc((size_t)pitch*h) : NULL;
+    if (original) memcpy(original,param->image,(size_t)pitch*h);
+    if (components==3 && bbgpu_photo_effects(packed,w,h) && (format==JPEG_RGBA || format==JPEG_BGRA)) {
+        /* ...and into the game's own photo too (it makes the picture shown in the game from this buffer, not from
+         * the JPEG): the effects' pixels written back over it, alpha kept (the GPU's bytes settled first) */
+        bbgpu_invalidate_memory((uint64_t)(uintptr_t)param->image,(uint64_t)pitch*h);
+        for (uint32_t y=0;y<h;++y) {
+            uint8_t *row=(uint8_t *)param->image+(uint64_t)y*pitch;
+            const uint8_t *src=packed+(size_t)y*w*3;
+            for (uint32_t x=0;x<w;++x) {
+                if (format==JPEG_BGRA) { row[x*4]=src[x*3+2]; row[x*4+1]=src[x*3+1]; row[x*4+2]=src[x*3]; }
+                else { row[x*4]=src[x*3]; row[x*4+1]=src[x*3+1]; row[x*4+2]=src[x*3+2]; }
+            }
+        }
+        bbgpu_invalidate_memory((uint64_t)(uintptr_t)param->image,(uint64_t)pitch*h);
+        uint64_t places[9]={(uint64_t)(uintptr_t)param->image}; int n_places=1;
+        if (original) n_places+=photo_copies_update(original,param->image,w,h,pitch,places+1,8);
+        /* the picture the game shows is a GPU image over this memory: the finished photo goes into it too */
+        if (format==JPEG_RGBA) bbgpu_photo_upload(param->image,w,h,pitch,places,n_places);
+        else {
+            uint8_t *rgba_rows=malloc((size_t)w*h*4);
+            if (rgba_rows) {
+                for (uint32_t y=0;y<h;++y) for (uint32_t x=0;x<w;++x) {
+                    const uint8_t *q=(const uint8_t *)param->image+(uint64_t)y*pitch+x*4; uint8_t *d=rgba_rows+((size_t)y*w+x)*4;
+                    d[0]=q[2]; d[1]=q[1]; d[2]=q[0]; d[3]=q[3];
+                }
+                bbgpu_photo_upload(rgba_rows,w,h,w*4,places,n_places);
+                free(rgba_rows);
+            }
+        }
+    }
+    free(original);
     /* The picture's mean brightness (0-255): a black or empty capture shows as 0 in the log. */
     uint64_t brightness=0;
     const size_t samples=(size_t)w*h*(size_t)components;

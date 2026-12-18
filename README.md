@@ -180,6 +180,11 @@ imported from version 1.9.5 of the [Bloodborne PC port](https://github.com/Super
 - **Awaken** ([BloodBorneButPc](https://github.com/Awakenchan/BloodBorneButPc)), who put together the online code, and Wozzardman's [shadp2p](https://github.com/Wozzardman/shadp2p), which the first online version was built on.
 - **fixdag** and **bashiku**, for the low-VRAM profile.
 - [Refresh](https://github.com/LittleBigRefresh/Refresh), the community server for levels and profiles.
+- For the private server on your own PC ([docs/private-server.md](docs/private-server.md)): the archive of
+  LittleBigPlanet's online levels ("LBP online levels 2023", [archive.org](https://archive.org/details/dry23db)) by the
+  people who saved it, its search site [LBPSearch](https://github.com/Zaprit/LBPSearch) by **Zaprit** (zaprit.fish),
+  Refresh's [NPTicket](https://github.com/LittleBigRefresh/NPTicket) for the login ticket format, and
+  [PostgreSQL](https://www.postgresql.org).
 
 Contributors to the Bloodborne PC port's history: Aljoscha-Ide, 𝗔ᴍʙʀᴏsᴇ, andrecabralgit, Awaken, Axel, ayozetr, Berleis, DarkSpartan, deadinside28, devilismyfriend, DUDUYG, Eric DaRosa, FIocker, fliperama86, gStone, JackRushante, Jgamrot, Joao Ramos, João Pedro Valadares, lewiwiii, Macypor, Maurdekye, Mitra, nick24051998, noatdk, oat018, parsifal295, Pirvondal, RafaelHGOliveira, rattensuppe, Sergey Leonov, Stefano Scalfari, Supermedo, T0ug, yshtonytc, and me :)
 
@@ -197,6 +202,16 @@ some sort of AI assistance. This code is completely open source, so if you are s
 GPL-3.0-or-later; see [LICENSE](LICENSE). Code taken from shadPS4 and the Bloodborne PC port keeps its own notices.
 Files from the littlebigplanet3-pc history keep their own SPDX lines: most of them are GPL-2.0-or-later (see
 [LICENSE-GPL-2.0](LICENSE-GPL-2.0)), and a few, such as the DLSS and XeSS bridges, are MIT.
+
+Third-party code and fonts keep their own licences, next to them: `third_party/` and `gpu/third_party/` (Dear ImGui,
+miniz, xbyak and others; LibAtrac9; stb), the fonts in `gpu/third_party/fonts/` (DejaVu Sans: Bitstream Vera licence;
+Inter, Fredoka and Patrick Hand: SIL Open Font License 1.1; Tabler Icons: MIT) and `launcher/fonts/`, and the
+licences of the libraries shipped with a release in `packaging/windows/licenses/` (AMD FidelityFX SDK, Microsoft
+D3D12 Agility SDK, JSON for Modern C++).
+
+The private server's programs are not part of LBPPC: its setup downloads them from their own projects, each under its
+own licence (Refresh: AGPL-3.0; PostgreSQL: the PostgreSQL License). The archived levels are the work of the
+LittleBigPlanet community's creators; LBPPC neither includes nor distributes them.
 
 This is an unofficial fan project, not affiliated with or endorsed by Sony Interactive Entertainment or Sumo Digital.
 LittleBigPlanet is a trademark of its owners.

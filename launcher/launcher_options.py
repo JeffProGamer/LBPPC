@@ -111,9 +111,11 @@ IN_GAME_ONLY = {
     'dlss_model': 'a DLSS detail (Insert > Display)',
     # LBP3 Reimagined (gpu/shim/lbp3_reimagined.cpp): set live while looking at the picture.
     'reimagined_badge_stay': 'a detail of the version badge (Insert > Game)',
+    'reimagined_loading': 'the Reimagined loading screens (Insert > Game)',
     'sun_raycast': 'tuned live against the picture (Insert > Display > Sun raycast)', 'sun_quality': 'as sun_raycast',
     'sun_pitch': 'as sun_raycast', 'sun_yaw': 'as sun_raycast', 'sun_intensity': 'as sun_raycast',
     'sun_scatter': 'as sun_raycast', 'sun_shadow_softness': 'as sun_raycast', 'sun_follow_level': 'as sun_raycast',
+    'sun_shadow_tint': 'as sun_raycast',
     'reflection_chips': 'tuned live against the picture (Insert > Display > REFLECTION chips)',
     'reflection_strength': 'as reflection_chips',
 }

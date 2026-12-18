@@ -15,6 +15,7 @@
 #include "bbport_overlay.h"
 #include "bbport_settings.h"
 #include "lbp3_reimagined.h" // LBP3 Reimagined: the sun raycast settings
+#include "lbp3_frame_peek.h" // LBP3 Reimagined: its import screen follows the game's
 #include "lbp3_record.h" // lbp3 (merge M-R7): video recording
 #include "bbport_bug_report.h" // lbp3 (merge M-R8): the bug report's picture (opt-in)
 #include "lbp3_drawdiff.h"     // lbp3 (merge M-R8): F10 effect capture pictures
@@ -460,6 +461,175 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
     return {};
 }
 
+// lbppc: Reimagined's look at the game's own frame (lbp3_frame_peek.h): the frame copied to memory, then, once the
+// GPU is done, averaged to a small grid, and the game's import bar measured (the middle half of the screen at 85.6 %
+// of its height: filled in the player's colour, the rest black).
+static void PeekFrame(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf, vk::Image image,
+                      u32 w, u32 h) {
+    if (w < 64 || h < 36) {
+        return;
+    }
+    const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                       .size = VkDeviceSize(w) * h * 4,
+                                       .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    const VmaAllocationCreateInfo alloc_ci{
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+    VkBuffer buffer{};
+    VmaAllocation allocation{};
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer, &allocation, &info) != VK_SUCCESS) {
+        return;
+    }
+    const vk::MemoryBarrier2 written{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                     .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                     .dstAccessMask = vk::AccessFlagBits2::eTransferRead};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    cmdbuf.copyImageToBuffer(image, vk::ImageLayout::eGeneral, buffer,
+                             vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                 .imageExtent = {w, h, 1}});
+    const vk::MemoryBarrier2 read{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                  .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+                                  .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                  .dstAccessMask = vk::AccessFlagBits2::eMemoryWrite};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &read});
+    scheduler.DeferPriorityOperation([allocator = instance.GetAllocator(), buffer, allocation, info, w, h] {
+        vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+        const u8* src = static_cast<const u8*>(info.pMappedData);
+        FramePeek::Sample sample;
+        // the grid: every 4th pixel of each cell
+        for (int cy = 0; cy < FramePeek::Rows; ++cy) {
+            for (int cx = 0; cx < FramePeek::Columns; ++cx) {
+                const u32 x0 = w * cx / FramePeek::Columns, x1 = w * (cx + 1) / FramePeek::Columns;
+                const u32 y0 = h * cy / FramePeek::Rows, y1 = h * (cy + 1) / FramePeek::Rows;
+                u64 sum[3]{};
+                u64 n = 0;
+                for (u32 y = y0; y < y1; y += 4) {
+                    const u8* row = src + size_t(y) * w * 4;
+                    for (u32 x = x0; x < x1; x += 4) {
+                        sum[0] += row[x * 4];
+                        sum[1] += row[x * 4 + 1];
+                        sum[2] += row[x * 4 + 2];
+                        ++n;
+                    }
+                }
+                for (int c = 0; c < 3; ++c) {
+                    sample.cells[cy][cx][c] = n ? float(sum[c]) / float(n) : 0.0f;
+                }
+            }
+        }
+        // the bar: 200 points along it, each the middle of three rows across it (the brightest channel). The game's
+        // bar: one even colour (the player's) from its left end, then black to its right end; just above and below
+        // it the screen's background shows (not black). Anything else on the screen there is not it.
+        constexpr int Points = 200;
+        const auto pixel = [&](float fx, float fy) {
+            return src + (size_t(std::min(u32(fy * float(h)), h - 1)) * w + std::min(u32(fx * float(w)), w - 1)) * 4;
+        };
+        const auto bright = [](const u8* px) { return std::max({int(px[0]), int(px[1]), int(px[2])}); };
+        int state[Points];
+        int filled = 0, empty = 0, switches = 0, odd = 0, sum[3]{};
+        for (int i = 0; i < Points; ++i) {
+            const float fx = 0.255f + 0.49f * (float(i) + 0.5f) / Points;
+            const u8* a = pixel(fx, 0.852f);
+            const u8* m = pixel(fx, 0.856f);
+            const u8* z = pixel(fx, 0.860f);
+            const int lit = std::min({bright(a), bright(m), bright(z)}), dark = std::max({bright(a), bright(m), bright(z)});
+            if (lit >= 50) {
+                state[i] = 1;
+                ++filled;
+                for (int c = 0; c < 3; ++c) sum[c] += m[c];
+            } else if (dark <= 22) {
+                state[i] = 0;
+                ++empty;
+            } else {
+                state[i] = -1;
+                ++odd;
+            }
+            if (i && state[i] >= 0 && state[i - 1] >= 0 && state[i] != state[i - 1]) ++switches;
+        }
+        bool bar = odd <= Points / 50 && switches <= 1 && (filled == 0 || state[0] == 1 || state[1] == 1);
+        if (bar && filled) {
+            // the filled part: one colour (but for a few soft pixels at its edge)
+            int off = 0;
+            for (int i = 0; i < Points; ++i) {
+                if (state[i] != 1) continue;
+                const u8* m = pixel(0.255f + 0.49f * (float(i) + 0.5f) / Points, 0.856f);
+                int spread = 0;
+                for (int c = 0; c < 3; ++c) spread = std::max(spread, std::abs(int(m[c]) - sum[c] / filled));
+                off += spread > 40;
+            }
+            bar = off <= 4;
+        }
+        if (bar) {
+            // above and below: the background, not black, at most points
+            int shows = 0;
+            for (int i = 0; i < Points; i += 10) {
+                const float fx = 0.255f + 0.49f * (float(i) + 0.5f) / Points;
+                shows += bright(pixel(fx, 0.836f)) > 22 && bright(pixel(fx, 0.877f)) > 22;
+            }
+            bar = shows >= 16;
+        }
+        if (bar) {
+            sample.bar = float(filled) / float(Points);
+        }
+        vmaDestroyBuffer(allocator, buffer, allocation);
+        FramePeek::Store(sample);
+    });
+}
+
+// lbppc: LBP3 Reimagined photos (Reimagined::PhotoBegin): the frame's picture (with or without the effects), copied to
+// memory and, once the GPU is done, scaled down to at most 960 wide for bbgpu_photo_effects.
+static void PhotoFrame(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf, vk::Image image, u32 w,
+                       u32 h, unsigned id, int which) {
+    const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                       .size = VkDeviceSize(w) * h * 4,
+                                       .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    const VmaAllocationCreateInfo alloc_ci{
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+    VkBuffer buffer{};
+    VmaAllocation allocation{};
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer, &allocation, &info) != VK_SUCCESS) {
+        return;
+    }
+    const vk::MemoryBarrier2 written{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                     .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                     .dstAccessMask = vk::AccessFlagBits2::eTransferRead};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    cmdbuf.copyImageToBuffer(image, vk::ImageLayout::eGeneral, buffer,
+                             vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                 .imageExtent = {w, h, 1}});
+    const vk::MemoryBarrier2 read{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                  .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+                                  .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                  .dstAccessMask = vk::AccessFlagBits2::eMemoryWrite};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &read});
+    scheduler.DeferPriorityOperation([allocator = instance.GetAllocator(), buffer, allocation, info, w, h, id, which] {
+        vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+        const u32 k = std::max(1u, (w + 959) / 960);
+        const u32 ow = w / k, oh = h / k;
+        std::vector<unsigned char> rgba(size_t(ow) * oh * 4);
+        const u8* src = static_cast<const u8*>(info.pMappedData);
+        for (u32 y = 0; y < oh; ++y) {
+            for (u32 x = 0; x < ow; ++x) {
+                u32 sum[4]{};
+                for (u32 yy = 0; yy < k; ++yy) {
+                    const u8* row = src + (size_t(k * y + yy) * w + size_t(k) * x) * 4;
+                    for (u32 xx = 0; xx < k; ++xx) {
+                        for (int c = 0; c < 4; ++c) sum[c] += row[xx * 4 + c];
+                    }
+                }
+                for (int c = 0; c < 4; ++c) rgba[(size_t(y) * ow + x) * 4 + c] = u8(sum[c] / (k * k));
+            }
+        }
+        vmaDestroyBuffer(allocator, buffer, allocation);
+        Reimagined::PhotoStore(id, which, std::move(rgba), ow, oh);
+    });
+}
+
 // lbppc (blur/smear fix): the index of the frame dump PrepareFrame just made, for driver.cpp's present kind line.
 std::atomic<int> g_frame_dumped{-1};
 
@@ -584,6 +754,58 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         --frame_dump_more;
         frame_dump = true;
     }
+    // LBP3 Reimagined: a finished photo (RAYCAST drawn on it) written into the GPU images over the game's photo
+    // memory: the picture the game shows is made from those, never from the JPEG (bbgpu_photo_upload)
+    for (Reimagined::PhotoUpload up; Reimagined::TakePhotoUpload(up);) {
+        unsigned written = 0, seen = 0;
+        const u64 bytes = u64(up.width) * up.height * 4;
+        for (const unsigned long long address : up.addresses) {
+            std::vector<VideoCore::ImageId> ids;
+            texture_cache.ForEachImageInRegion(VAddr(address), bytes, [&](VideoCore::ImageId id, VideoCore::Image&) {
+                ids.push_back(id);
+            });
+            for (const VideoCore::ImageId id : ids) {
+                auto& image = texture_cache.GetImage(id);
+                ++seen;
+                const vk::Format format = runtime.HostFormat(image);
+                const bool rgba = format == vk::Format::eR8G8B8A8Unorm || format == vk::Format::eR8G8B8A8Srgb;
+                const bool bgra = format == vk::Format::eB8G8R8A8Unorm || format == vk::Format::eB8G8R8A8Srgb;
+                std::printf("Reimagined: photo: GPU image %ux%u (format %s) over its memory %#llx%s\n", image.info.size.width,
+                            image.info.size.height, vk::to_string(format).c_str(), address,
+                            image.info.size.width == up.width && image.info.size.height == up.height && (rgba || bgra) &&
+                                    !image.info.props.is_depth
+                                ? ": written"
+                                : ": left");
+                if (image.info.size.width != up.width || image.info.size.height != up.height || !(rgba || bgra) ||
+                    image.info.props.is_depth || image.info.size.depth != 1) {
+                    continue;
+                }
+                const auto staging = runtime.GetStagingPool().Request(bytes, VideoCore::MemoryType::HostUncached, 16, true);
+                u8* dst = staging.mapped;
+                for (u64 i = 0; i < u64(up.width) * up.height; ++i) {
+                    const u8* p = &up.rgba[i * 4];
+                    dst[i * 4 + 0] = bgra ? p[2] : p[0];
+                    dst[i * 4 + 1] = p[1];
+                    dst[i * 4 + 2] = bgra ? p[0] : p[2];
+                    dst[i * 4 + 3] = p[3];
+                }
+                staging.Flush();
+                const vk::BufferImageCopy copy{
+                    .bufferOffset = staging.offset,
+                    .bufferRowLength = up.width,
+                    .bufferImageHeight = up.height,
+                    .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .imageOffset = {0, 0, 0},
+                    .imageExtent = {up.width, up.height, 1},
+                };
+                runtime.UploadImage(&image, staging.buffer, std::span{&copy, 1});
+                runtime.GetStagingPool().FreeDeferred(staging);
+                ++written;
+            }
+        }
+        std::printf("Reimagined: photo: %u GPU images over it, %u given the finished photo\n", seen, written);
+        std::fflush(stdout);
+    }
     // bbport: scaled upscaler presets: the output-size display buffer drawn by the port.
     TemporalUpscaler::Display display{};
     const bool upscaled = rasterizer->GetUpscaler().DisplayOverride(cpu_address, display);
@@ -689,6 +911,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         record_pass.Capture(cmdbuf, image_view, image_size, record_srgb, record_now);
     }
 
+    // LBP3 Reimagined: the frame before upscaling, compared with the copy without UI (same size) to find the UI
+    const vk::ImageView unscaled_view = image_view;
     image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
                                  fsr_settings, frame->is_hdr);
 
@@ -699,8 +923,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // bbport: Bloodborne is an SDR game, so with HDR on in Windows the desktop decodes the
     // swapchain as sRGB; the pass corrects that to gamma 2.2 (BB_HDR_GAMMA=0 turns it off).
     pp_settings.sdr_on_hdr = window.IsOnHdrDisplay() && EmulatorSettings.IsHdrGammaEnabled();
+    // LBP3 Reimagined: a frame kept for photos (bbgpu_photo_effects): made with the effects forced on first
+    const unsigned photo_id = Reimagined::PhotoBegin();
+    auto photo_settings = pp_settings;
     // LBP3 Reimagined: the sun raycast's settings, live from the menu (lbp3_reimagined.h).
-    {
+    for (int pass = photo_id ? 0 : 1; pass < 2; ++pass) {
+        if (pass == 1 && photo_id) {
+            photo_settings = pp_settings; // the forced ones, kept
+            Reimagined::PhotoForced();
+        }
         const Reimagined::SunPass sun = Reimagined::CurrentSun();
         pp_settings.sun_x = sun.dir_x;
         pp_settings.sun_y = sun.dir_y;
@@ -712,6 +943,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         pp_settings.sun_tint_g = sun.tint_g;
         pp_settings.sun_tint_b = sun.tint_b;
         pp_settings.sun_mode = sun.emitter ? 1.0f : 0.0f;
+        pp_settings.sun_shadow_r = sun.shadow_r;
+        pp_settings.sun_shadow_g = sun.shadow_g;
+        pp_settings.sun_shadow_b = sun.shadow_b;
         const Reimagined::ReflectionPass refl = Reimagined::CurrentReflection();
         pp_settings.refl_x0 = refl.x0;
         pp_settings.refl_y0 = refl.y0;
@@ -721,11 +955,41 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         pp_settings.refl_round = refl.round ? 1.0f : 0.0f;
         pp_settings.refl_plane_z = refl.plane_z;
         pp_settings.refl_ssr = refl.has_camera && pp_pass.HasSsr() ? 1.0f : 0.0f;
+        pp_settings.refl_debug = float(refl.debug);
         std::memcpy(pp_settings.vp, refl.vp, sizeof(pp_settings.vp));
         std::memcpy(pp_settings.inv_vp, refl.inv_vp, sizeof(pp_settings.inv_vp));
     }
+    // LBP3 Reimagined: the frame before the game's UI (when frame generation captured it this frame), so the
+    // REFLECTION and RAYCAST effects never reflect, light or cover the UI
+    vk::ImageView scene_without_ui{};
+    if (frame_generator && frame_generator->Wanted() && !frame->is_hdr) {
+        vk::Extent2D ui_free_size{};
+        if (const auto v = frame_generator->Hudless(view_info.format, ui_free_size); v && ui_free_size == image_size) {
+            scene_without_ui = v;
+        }
+    }
+    // LBP3 Reimagined photos: a kept frame is made twice, first with the effects (forced on; copied), then as shown
+    // (copied below): their difference is the effects
+    if (photo_id) {
+        pp_pass.Render(cmdbuf, image_view, image_size, *frame, photo_settings,
+                       frame_generator ? frame_generator->SceneDepth() : vk::ImageView{}, scene_without_ui,
+                       scene_without_ui ? unscaled_view : vk::ImageView{});
+        PhotoFrame(instance, draw_scheduler, cmdbuf, frame->image, frame->width, frame->height, photo_id, 1);
+        const vk::ImageMemoryBarrier2 again{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer | vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eColorAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .image = frame->image,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &again});
+    }
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings,
-                   frame_generator ? frame_generator->SceneDepth() : vk::ImageView{});
+                   frame_generator ? frame_generator->SceneDepth() : vk::ImageView{}, scene_without_ui,
+                   scene_without_ui ? unscaled_view : vk::ImageView{});
 
     // bbport: frame generation: the frames between the previous frame and this one.
     frame->generated_count = 0;
@@ -811,6 +1075,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }
         g_frame_dumped = frame_dump_index;
         ++frame_dump_index;
+    }
+    // lbppc: Reimagined photos: this frame's picture, for the photo being saved
+    if (photo_id) {
+        PhotoFrame(instance, draw_scheduler, cmdbuf, frame->image, frame->width, frame->height, photo_id, 0);
+    }
+    // lbppc: Reimagined: the game's own frame, five times a second while its import screen is covered
+    if (FramePeek::Wanted()) {
+        static auto next_peek = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_peek) {
+            next_peek = now + std::chrono::milliseconds(200);
+            PeekFrame(instance, draw_scheduler, cmdbuf, frame->image, frame->width, frame->height);
+        }
     }
 
     // Flush frame creation commands.

@@ -2706,7 +2706,7 @@ class Launcher(tk.Tk):
         def work():
             if presence.connect():
                 online = bool(self.settings.get('online'))
-                presence.set('LittleBigPlanet 3', t('Online on LBPPC') if online else t('Playing offline'),
+                presence.set('LBPPC - LBP3 (REIMAGINED)', t('Online on LBPPC') if online else t('Playing offline'),
                              button=(t('Get LBPPC'), 'https://lbppc.com'))
                 self.presence = presence
         threading.Thread(target=work, daemon=True).start()
@@ -3763,6 +3763,8 @@ class ExtrasPage:
         # LBP3 Reimagined: plays the version badge again (in the game: Insert > Game > Replay badge).
         Tab(scene, t('Replay badge'), lambda: getattr(launcher, 'badge', None) and launcher.badge.play(),
             right, gy + 140, 'w', size=13, tilt=-2)
+        # LBP3 Reimagined: the archived levels' cache (cap, pins, favourites, starter pack; level_cache_window.py).
+        Tab(scene, t('Level cache'), self.open_level_cache, right + 150, gy + 140, 'w', size=13, tilt=2)
         # The status line just under the last panel
         self.status = launcher.text(x + 22, gy + game_h + 10, t('Insert in the game changes these while you play.'),
                                     HINT_FONT, MUTED, 'nw', width=w - 44)
@@ -3774,6 +3776,14 @@ class ExtrasPage:
             scene.addtag_withtag('extras:below', item)
         self.show_more(False)
         self.refresh()
+
+    def open_level_cache(self):
+        try:
+            import level_cache_window
+            level_cache_window.open_window(self.launcher)
+        except Exception as error:  # e.g. the tools folder missing from a package: said, never a crash
+            if self.status is not None:
+                self.scene.itemconfigure(self.status, text=f'Level cache: {error}', fill=ERROR)
 
     def trophy_key_row(self, x, y, w):
         """The player's own PS4 trophy key (shadPS4's keys.json beside lbppc.ini, which run.py reads): one masked field

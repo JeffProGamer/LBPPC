@@ -69,7 +69,7 @@ class Presence:
     def set(self, details, state, started=None, button=None):
         activity = {'details': details, 'state': state,
                     'timestamps': {'start': int(started or time.time())},
-                    'assets': {'large_image': 'lbppc', 'large_text': 'LBPPC'}}
+                    'assets': {'large_image': 'lbppc', 'large_text': 'LBPPC - LBP3 (REIMAGINED)'}}
         if button:
             activity['buttons'] = [{'label': button[0], 'url': button[1]}]
         return self._command(activity)

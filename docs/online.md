@@ -9,6 +9,8 @@ LittleBigPlanet 3's servers are closed, so LBPPC plays online on community serve
 
 Playing alone online needs only Refresh (sign in locally with an online name). Multiplayer needs both.
 
+A private server on your own PC, filled with archived community levels: [private-server.md](private-server.md).
+
 ## Hosting
 
 Run the servers on a machine your players can reach. A private network such as Tailscale is the safest way to share them with friends: nothing is opened to the internet.

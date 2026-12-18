@@ -32,6 +32,8 @@
 #define DEFAULT_PRIO 700
 
 typedef void *(ABI *GuestEntry)(void *);
+static int importing; /* LBP3 Reimagined: "Profile Import Thread"s running (runtime_importing) */
+static int import_kind; /* LBP3 Reimagined: the last import: 1 LittleBigPlanet, 2 LittleBigPlanet 2, 3 both */
 typedef struct ThreadAttr {
     uint32_t magic;
     int detached, policy, prio, inherit;
@@ -343,10 +345,39 @@ static void *host_start(void *p) {
     boost_named(t->name);
     watch_self();
     runtime_guest_fp_state();
+    /* LBP3 Reimagined: the LBP1 / LBP2 content import (Settings > My Unlocks) runs on its own thread: its screen is
+     * reimagined while it lives (runtime_importing, gpu/shim/lbp3_reimagined.cpp) */
+    const int importer=!strcmp(t->name,"Profile Import Thread");
+    if (importer) {
+        /* what it imports: the game's list in its argument (built at 0x8beb44 from the menu's choice; read at
+         * 0x8e1aa9): a u32 array at +0, its count at +8. 0xf3234: LittleBigPlanet's content; 0xf3233 and 0xc924x:
+         * LittleBigPlanet 2's parts. Read with ReadProcessMemory: a bad pointer fails, it does not crash. */
+        int kind=0;
+        uint64_t list=0;
+        uint32_t count=0, ids[16]={0};
+        SIZE_T got=0;
+        const char *arg=(const char *)t->argument;
+        if (arg && ReadProcessMemory(GetCurrentProcess(),arg,&list,8,&got) && got==8 &&
+            ReadProcessMemory(GetCurrentProcess(),arg+8,&count,4,&got) && got==4 && list && count && count<=16 &&
+            ReadProcessMemory(GetCurrentProcess(),(const void *)(uintptr_t)list,ids,count*4,&got) && got==count*4) {
+            for (uint32_t i=0;i<count;++i) kind|=ids[i]==0xf3234u ? 1 : 2;
+        }
+        if (!__atomic_load_n(&importing,__ATOMIC_SEQ_CST)) __atomic_store_n(&import_kind,kind,__ATOMIC_SEQ_CST);
+        printf("Reimagined: importing %s (%u parts:",kind==1 ? "LittleBigPlanet content" : kind==2 ? "LittleBigPlanet 2 content"
+               : kind==3 ? "LittleBigPlanet and LittleBigPlanet 2 content" : "content (not known which)",count);
+        for (uint32_t i=0;i<count && i<16;++i) printf(" %#x",ids[i]);
+        printf(")\n");
+        fflush(stdout);
+        __atomic_add_fetch(&importing,1,__ATOMIC_SEQ_CST);
+    }
     if (!exit_setjmp(t)) t->result=t->entry(t->argument);
+    if (importer) __atomic_sub_fetch(&importing,1,__ATOMIC_SEQ_CST);
     runtime_thread_keys_cleanup();
     pthread_mutex_lock(&lock); t->finished=1; ++exited; pthread_mutex_unlock(&lock);
     return t->result;
+}
+int runtime_importing(void) {
+    return (__atomic_load_n(&importing,__ATOMIC_SEQ_CST)&0xff) | (__atomic_load_n(&import_kind,__ATOMIC_SEQ_CST)&0xff)<<8;
 }
 static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,void *argument,const char *name) {
     if (!out || !entry) return ERR(22);

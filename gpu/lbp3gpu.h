@@ -169,6 +169,16 @@ typedef struct Lbp3RuntimeServices {
     int (*tags)(Lbp3Tag *out, int max);
     /* LBP3 Reimagined: the level's view-projection, row-major (clip = m * (x, y, z, 1)); 0 while not known. */
     int (*camera)(float out[16]);
+    /* LBP3 Reimagined: a game loading screen is up: 1 the boot loader, 2 the in-game loader (a level); 0 none. */
+    int (*loading_screen)(void);
+    /* LBP3 Reimagined: the level slot's type (5 the Pod, 2/3 a moon, ...) and whether the level is the Pod; -1 unknown. */
+    int (*slot)(int *is_pod);
+    /* LBP3 Reimagined: the game's loading-screen UI fade, 0..1 (its "Connecting / Loading" badge is up above 0). */
+    float (*loading_alpha)(void);
+    /* LBP3 Reimagined: the LBP1 / LBP2 content import is running (its own thread). */
+    int (*importing)(void);
+    /* LBP3 Reimagined: the game's "Loading..." badge is being drawn (its animation changing). */
+    int (*badge_active)(void);
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */

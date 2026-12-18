@@ -109,6 +109,8 @@ uintptr_t runtime_videodec_resolve(const char *name);
 int runtime_memory_is_readable(uintptr_t address, uint64_t size);
 /* LBP3_60FPS: LittleBigPlanet 3 at 60 fps (runtime_lbp3_60fps.c); mode 0 by default: nothing installed. */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size);
+/* an address in the game's code: its offset there, else (uint64_t)-1 (diagnostics) */
+uint64_t runtime_guest_code_offset(uint64_t address);
 /* Windows: the hooks' memory, from the pool reserved near the image at start (probe.c), and its test (--hook-memory-test). */
 void *runtime_hook_memory(size_t bytes);
 int runtime_lbp3_hook_memory_test(unsigned char *image);
@@ -122,6 +124,17 @@ struct Lbp3Tag;
 int runtime_lbp3_tags(struct Lbp3Tag *out, int max);
 /* LBP3 Reimagined: the level's view-projection (row-major: clip = m * (x, y, z, 1)); 0 while it is not known. */
 int runtime_lbp3_camera(float out[16]);
+/* LBP3 Reimagined: a game loading screen is up: 1 the boot loader, 2 the in-game loader (a level); 0 none. */
+int runtime_lbp3_loading_screen(void);
+/* LBP3 Reimagined: the game's loading-screen UI fade, 0..1 (its "Connecting / Loading" badge is up above 0). */
+float runtime_lbp3_loading_alpha(void);
+/* LBP3 Reimagined: the LBP1 / LBP2 content import (its "Profile Import Thread") is running. */
+int runtime_importing(void);   /* import threads running (bits 0-7), and the last import's kind (bits 8-15: 1 LBP1, 2 LBP2) */
+/* LBP3 Reimagined: the game's "Loading..." badge is being drawn (its animation block changing). */
+int runtime_lbp3_badge_active(void);
+/* LBP3 Reimagined: the level slot's type (game+0x2f8; 5 the Pod, 2/3 a moon) and flags (bit 0 the current level is
+ * the Pod, bit 1 create mode); -1 while unknown. */
+int runtime_lbp3_slot(int *is_pod);
 /* LittleBigPlanet 3 PC's Discord status from the game (runtime_discord.c, merge X2). */
 void runtime_discord_start(void);
 int runtime_lbp3_report_context(char *out, size_t size);

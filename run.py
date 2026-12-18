@@ -373,6 +373,9 @@ def main(argv):
     script('content_profile.py', game, '--out', OUT, *with_update)
     # Quit Game in the pause menu: the game files it changes are shown changed by the runtime (out/file_edits.bin).
     script('quit_menu.py', game, '--out', OUT, *with_update)
+    # LBP3 Reimagined: the loading card's tips, the game's own "Did you know" lines read out of this copy
+    # (scripts/loading_tips.py -> out/loading_tips.txt; none found: the card keeps its own tips).
+    script('loading_tips.py', game, '--out', OUT, *with_update)
     # Trophy pictures and list (scripts/trophies.py, from LittleBigPlanet 3 PC): names and grades need the player's own
     # trophy key (LBPPC_TROPHY_KEY, or a shadPS4 keys.json beside lbppc.ini); without it trophies still unlock and are
     # logged for the launcher's Trophies page, without names. LBPPC_TROPHIES=0: none unlock (src/runtime_trophies.c).
@@ -452,11 +455,26 @@ def main(argv):
         if mods.is_dir():
             env.setdefault('LBPPC_REIMAGINED_MODS', str(mods))
             break
+    if (OUT / 'loading_tips.txt').is_file():
+        env.setdefault('LBPPC_REIMAGINED_TIPS', str(OUT / 'loading_tips.txt'))
     # LBP3 Reimagined: the version badge's fonts (Core Bandi Face, Popit; gpu/shim/lbp3_reimagined.cpp).
     for fonts in (DATA / 'fonts', HERE.parent / 'Fonts' / 'LittleBigPlanet'):
         if (fonts / 'Popit.TTF').is_file() or (fonts / 'Core Bandi Face.TTF').is_file():
             env.setdefault('LBPPC_REIMAGINED_FONTS', str(fonts))
             break
+    # LBP3 Reimagined: the loading screens' pictures (the game's own turning Earth, Moon sticker and Pod animation),
+    # read out of the player's game into reimagined_assets beside this checkout the first time (tools/
+    # reimagined_assets.py; read only: the game is not changed and nothing of it goes into the repository).
+    assets = HERE.parent / 'reimagined_assets'
+    if not all((assets / n).is_file() for n in ('loading_earth.png', 'loading_moon.png', 'loading_pod.png')):
+        try:
+            sys.path.insert(0, str(HERE / 'tools'))
+            import reimagined_assets
+            reimagined_assets.extract([str(p) for p in (game, update) if p], assets)
+        except Exception as e:  # the loading screens then draw their own pictures
+            print(f'LBPPC: Reimagined loading pictures not read from the game ({e})')
+    if assets.is_dir():
+        env.setdefault('LBPPC_REIMAGINED_ASSETS', str(assets))
     # The frame rate limit (lbppc.ini frame_rate_limit, 60 by default): above 30, LittleBigPlanet 3 PC's extra frames
     # (60 fps and more; online too unless LBPPC_60FPS_ONLINE=0) with the game paced on 60 Hz vblanks
     # (scripts/frame_rate_env.py).
@@ -500,6 +518,16 @@ def main(argv):
     # input.ini.
     if env.get('LBPPC_KEY_PROMPTS') == '1':
         env.setdefault('LBPPC_KEY_LABELS', key_labels(DATA / 'input.ini'))
+    # A private server on this PC (server/windows/private_server.py, docs/private-server.md): lbppc.ini
+    # private_server=http://127.0.0.1:10061 sends the game's server requests there and signs in locally (below) as
+    # private_server_name, or the launcher's online name; unless Play online or beta.env already picked a server.
+    if not env.get('LBPPC_SERVER') and not env.get('BB_SHADNET_NPID'):
+        ini = upscaling_env.read_ini(DATA / 'lbppc.ini')
+        if private := ini.get('private_server', '').strip().rstrip('/'):
+            env['LBPPC_SERVER'] = private
+            if not env.get('LBPPC_NP_USER'):
+                env['LBPPC_NP_USER'] = ini.get('private_server_name') or env.get('BB_USER_NAME') or 'Player'
+            print(f'Online: private server {private}, signed in locally as {env["LBPPC_NP_USER"]}', flush=True)
     # Online: LBPPC_NP_USER=<name> signs in locally as that player (no PSN or shadNet account) and
     # LBPPC_SERVER=<url> sends the game's server requests (Sony's, now closed) to a custom server, such as a
     # Refresh instance.

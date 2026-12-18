@@ -488,6 +488,10 @@ extern "C" void bbgpu_note_game_frame(void) {
     if (g_window) g_window->SnapshotMouseFrame();
 }
 
+extern "C" void bbgpu_invalidate_memory(uint64_t address, uint64_t size) {
+    if (auto* r = Core::Memory::Instance()->GetRasterizer()) r->InvalidateMemory(address, size);
+}
+
 extern "C" void bbgpu_request_quit(void) {
     SDL_Event quit{};
     quit.type = SDL_EVENT_QUIT;

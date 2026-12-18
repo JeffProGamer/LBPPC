@@ -1,0 +1,29 @@
+From 7a95641836ebdb937f6f6fcf69b7eb901f6a5809 Mon Sep 17 00:00:00 2001
+From: server-agent <server-agent@localhost>
+Date: Fri, 18 Dec 2026 19:03:24 +0300
+Subject: [PATCH] LBP3 Reimagined: archived levels (OriginalPublisher set) left
+ out of the Cool Levels job
+
+---
+ Refresh.Database/GameDatabaseContext.Levels.cs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/Refresh.Database/GameDatabaseContext.Levels.cs b/Refresh.Database/GameDatabaseContext.Levels.cs
+index b1fdb511..fc3034b2 100644
+--- a/Refresh.Database/GameDatabaseContext.Levels.cs
++++ b/Refresh.Database/GameDatabaseContext.Levels.cs
+@@ -344,7 +344,10 @@ public partial class GameDatabaseContext // Levels
+             .OrderByDescending(l => l.LevelId)
+             // LBPPC: not the millions of archived levels (re-uploads with no publisher here), which the
+             // Cool Levels job would otherwise score one by one every 10 minutes.
+-            .Where(l => l.StoryId == 0 && !(l.IsReUpload && l.PublisherUserId == null)), skip, count);
++            // LBP3 Reimagined: archived levels belong to their creators' accounts here, so they are told apart by
++            // OriginalPublisher (set only on archived levels); their CoolRating is set once, from the archive.
++            .Where(l => l.StoryId == 0 && !(l.IsReUpload && l.PublisherUserId == null) && l.OriginalPublisher == null),
++            skip, count);
+ 
+     [Pure]
+     public IQueryable<GameLevel> GetAllUserLevels()
+-- 
+2.56.1.windows.2
+

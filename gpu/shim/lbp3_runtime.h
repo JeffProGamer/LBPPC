@@ -44,6 +44,40 @@ inline bool Camera(float out[16]) {
     const auto* s = Services();
     return s && s->camera && s->camera(out) != 0;
 }
+/// LBP3 Reimagined: a game loading screen is up: 1 the boot loader, 2 the in-game loader (a level); 0 none.
+inline int LoadingScreen() {
+    const auto* s = Services();
+    return s && s->loading_screen ? s->loading_screen() : 0;
+}
+/// LBP3 Reimagined: the level slot's type (5 the Pod, 2/3 a moon, ...), -1 unknown; `is_pod`: the level is the Pod.
+inline int Slot(bool& is_pod, bool& creating) {
+    const auto* s = Services();
+    int flags = 0;
+    const int type = s && s->slot ? s->slot(&flags) : -1;
+    is_pod = (flags & 1) != 0;
+    creating = (flags & 2) != 0;
+    return type;
+}
+/// LBP3 Reimagined: the game's loading-screen UI fade, 0..1 (above 0 while its Connecting / Loading badge is up).
+inline float LoadingAlpha() {
+    const auto* s = Services();
+    return s && s->loading_alpha ? s->loading_alpha() : 0.0f;
+}
+/// LBP3 Reimagined: the LBP1 / LBP2 content import is running.
+inline bool Importing() {
+    const auto* s = Services();
+    return s && s->importing && (s->importing() & 0xff) != 0;
+}
+/// LBP3 Reimagined: what the last import brings in: 1 LittleBigPlanet's content, 2 LittleBigPlanet 2's, 3 both, 0 not known.
+inline int ImportKind() {
+    const auto* s = Services();
+    return s && s->importing ? (s->importing() >> 8) & 0xff : 0;
+}
+/// LBP3 Reimagined: the game's "Loading..." badge is being drawn (on any screen that shows it).
+inline bool BadgeActive() {
+    const auto* s = Services();
+    return s && s->badge_active && s->badge_active() != 0;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

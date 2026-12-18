@@ -8057,6 +8057,55 @@ static ABI uint64_t lbp3_main_flip(int arg) {
  * tick) and the save icon still step at 30 Hz: the ring reads the 30 Hz mirror through one of anim_sites 5..10 (bisect;
  * candidates 0x5303b9 / 0x53128c: counter x const = angle), which is ticked at most once per 30 ms from these flips. */
 enum { LOAD_FLIP_RET2 = 0x73a1, LOAD_FLIP_CALL2 = 0x739c };
+/* LBP3 Reimagined: the game's loading screens flip from their own loops (LOAD_FLIP_RET: the boot loader;
+ * LOAD_FLIP_RET2: the in-game loader, Pod -> planet / level). The time of the last such flip: the Reimagined loading
+ * screens (gpu/shim/lbp3_reimagined.cpp) show while it is recent. Written by the flip, read by the present thread. */
+static volatile double reimagined_load_flip_ms;
+static volatile double reimagined_other_flip_ms; static volatile uintptr_t reimagined_other_site;
+static volatile int reimagined_load_kind;
+int runtime_lbp3_loading_screen(void) {
+    const double t = reimagined_load_flip_ms;
+    return t > 0 && now_ms() - t < 300.0 ? reimagined_load_kind : 0;
+}
+/* LBP3 Reimagined: the game's loading-screen UI fade (LOADUI's block: alpha at 0x13a8010, +0.1 per loader draw): above 0
+ * while its "Connecting... / Loading..." badge is up (the boot loader, level loads, the LBP1 / LBP2 content screens); 0
+ * on the logos and legal screens. 0 when unreadable. Logged when it crosses 0.05 (which screens it covers). */
+float runtime_lbp3_loading_alpha(void) {
+    if (!g || !mem_readable((uint64_t)(uintptr_t)(g + 0x13a8010), 4)) return 0.0f;
+    float a;
+    memcpy(&a, (const void *)(uintptr_t)(g + 0x13a8010), 4);
+    if (!(a >= 0.0f && a <= 2.0f)) a = 0.0f;
+    static int up = -1;
+    const int now_up = a > 0.05f;
+    if (now_up != up) {
+        up = now_up;
+        printf("Reimagined: the game's loading screen UI %s (fade %.2f, loader flips %d)\n", now_up ? "up" : "down", a,
+               runtime_lbp3_loading_screen());
+        fflush(stdout);
+    }
+    return a > 1.0f ? 1.0f : a;
+}
+/* LBP3 Reimagined: the game's "Loading..." badge is being drawn (its animation block LU_SPR..LU_END changes): also on
+ * screens that are not the loader's (the LBP1 / LBP2 import keeps its badge turning after its thread ends). 1 while
+ * the block changed within the last 0.6 s. Logged when it starts and stops. */
+int runtime_lbp3_badge_active(void) {
+    if (!g || !mem_readable((uint64_t)(uintptr_t)(g + LU_SPR), LU_END - LU_SPR)) return 0;
+    uint64_t h = 1469598103934665603ull;
+    const unsigned char *b = (const unsigned char *)(uintptr_t)(g + LU_SPR);
+    for (size_t i = 0; i < (size_t)(LU_END - LU_SPR); ++i) h = (h ^ b[i]) * 1099511628211ull;
+    static uint64_t last_h;
+    static double changed_at;
+    const double now = now_ms();
+    if (h != last_h) { last_h = h; changed_at = now; }
+    const int active = now - changed_at < 600.0;
+    static int was = -1;
+    if (active != was) {
+        was = active;
+        printf("Reimagined: the game's loading badge %s\n", active ? "turning" : "still");
+        fflush(stdout);
+    }
+    return active;
+}
 enum { LOAD_FLIP_RET = 0x2360f4, LOAD_THRESH_INSN1 = 0x2360d1, LOAD_THRESH_INSN2 = 0x2360db, D_FADE_RATE = 0x1060a00,
        RING_SITE = 0x54acd3, RING_MUL = 0x54ace5, RING_CONST = 0xe91d84 };
 static uint64_t run_site; static unsigned run_n; static double run_t0, run_t1, run_fms; /* PACEDDBG runs */
@@ -8109,6 +8158,20 @@ static ABI uint64_t lbp3_paced_flip(int arg) {
      * own flips (0x2360f4). Same treatment as the boot loader: 60 Hz flips, 30 Hz mirror, RING60, LOADUI. */
     const int game_load_site = load60 && load_game && flip_ret == LOAD_FLIP_RET2;
     const int load_site = load60 && (flip_ret == LOAD_FLIP_RET || game_load_site);
+    { /* LBP3 Reimagined diagnostics: the "other" flip sites in use (a modal screen's own loop), logged on change */
+        static uintptr_t last_site; static unsigned site_n;
+        if (flip_ret != last_site && site_n < 64) {
+            ++site_n; last_site = flip_ret;
+            printf("Reimagined: other flips now from +%llx\n", (unsigned long long)flip_ret);
+            fflush(stdout);
+        }
+        reimagined_other_flip_ms = now_ms();
+        reimagined_other_site = flip_ret;
+    }
+    if (flip_ret == LOAD_FLIP_RET || flip_ret == LOAD_FLIP_RET2) { /* LBP3 Reimagined: a loading screen is up */
+        reimagined_load_kind = flip_ret == LOAD_FLIP_RET2 ? 2 : 1;
+        reimagined_load_flip_ms = now_ms();
+    }
     if (RD32(GADDR(D_FLIP_MODE)) == 2) flip_rate(load_site ? 0 : 1); /* the boot flow flips at 60 Hz by itself; LOAD60: loading screen at 60 */
     st.paced_ms += now_ms() - start;
     ++st.paced;
@@ -8815,7 +8878,156 @@ static int ui_anim_blend(int w, float prev, float now, int seen) {
     return 1;
 }
 typedef void (ABI *NodeAnimFn)(uint64_t state, uint64_t velocity, uint64_t target, uint64_t params);
+/* LBP3 Reimagined: the game's menus, in place (off; LBPPC_UI_POP=1 on, experimental: it glitched). Every gooey node's animated box (node + 0x280: x, y,
+ * width, height) springs toward its target here. A node not stepped for a second is new on the screen; a menu opening is
+ * a burst of them, each growing from a 16-unit sliver to its size all at once. Reimagined:
+ *  - one by one: each new box in a burst (the game's tree order, top to bottom) waits its turn, Stagger ms after the one
+ *    before (the whole menu within StaggerMax), its state not stepped meanwhile;
+ *  - a pop: for PopMs after its turn the spring aims at a box Pop times the size about its centre (a copy of the target),
+ *    so the game's own spring overshoots and settles back to the real size.
+ * Only boxes that grow (their size differs from the target), so backdrops and steady panels stay as they are.
+ * LBPPC_UIMAP=1 (diagnostics): "UIANIM new" lines, each new box with its class, where it is and where it goes. */
+enum { UIPOP_SLOTS = 16384 };
+static int uimap_on = -1, uipop_on = -1;
+static struct {
+    uint64_t state;
+    double last, hold_until, pop_until; /* in: its turn, the end of its landing */
+    double out_from, out_until;         /* out: its turn, the end of its slide away */
+    float tw, th;                       /* the target's size last step (a closing menu shrinks its boxes) */
+    int slid, sideways;                 /* sideways: in from the right, out to the right (the Pod's buttons) */
+    unsigned burst_in, burst_out;       /* its burst (a menu opening / closing: at least UI_BURST_MIN boxes) */
+} uianim_seen[UIPOP_SLOTS];
+/* bursts: how many boxes each had (a ring); a box alone (the cursor highlight growing) is no menu and is left as is */
+enum { UI_BURSTS = 64, UI_BURST_MIN = 3 };
+static unsigned uiburst_id, uiburst_count[UI_BURSTS];
+static const double UiBurstWait = 40.0; /* the first box waits this long, so the burst is counted before anything moves */
+static double uiout_burst_t;
+static int uiout_burst_n, uipop_sideways;
+static unsigned uianim_lines;
+static double uipop_burst_t;
+static int uipop_burst_n;
+static const double UiPopStagger = 45.0, UiPopStaggerMax = 650.0, UiPopMs = 320.0;
+static const float UiPop = 1.10f, UiSlide = 70.0f, UiSlideSide = 220.0f;
+static const double UiOutStagger = 30.0, UiOutStaggerMax = 300.0, UiOutMs = 220.0;
+/* returns the slot for `state`, -1 if the table is full */
+static int uianim_slot(uint64_t state) {
+    uint32_t h = (uint32_t)((state >> 4) * 2654435761u) & (UIPOP_SLOTS - 1);
+    for (int n = 0; n < UIPOP_SLOTS; ++n, h = (h + 1) & (UIPOP_SLOTS - 1)) {
+        if (uianim_seen[h].state == state) return (int)h;
+        if (!uianim_seen[h].state) { uianim_seen[h].state = state; uianim_seen[h].last = 0.0; return (int)h; }
+    }
+    return -1;
+}
 static ABI void lbp3_node_anim_hook(uint64_t state, uint64_t velocity, uint64_t target, uint64_t params) {
+    if (uimap_on < 0) { const char *e = getenv("LBPPC_UIMAP"); uimap_on = e && *e == '1'; }
+    if (uipop_on < 0) { const char *e = getenv("LBPPC_UI_POP"); uipop_on = e && *e == '1'; } /* off: the game's own menu animation (the user's call: the reimagined one glitched) */
+    unsigned char popped[NODE_ANIM_BYTES];
+    uint64_t aim = target;
+    if ((uimap_on || uipop_on) && state && target) {
+        const int slot = uianim_slot(state);
+        if (slot >= 0) {
+            const double now = now_ms();
+            const int fresh = now - uianim_seen[slot].last > 1000.0;
+            uianim_seen[slot].last = now;
+            const int ok = mem_readable(state, NODE_ANIM_BYTES) && mem_readable(target, NODE_ANIM_BYTES);
+            if (fresh && ok) {
+                const float *c = (const float *)(uintptr_t)state, *t = (const float *)(uintptr_t)target;
+                if (uimap_on && uianim_lines < 6000 && mem_readable(state - 0x280, 8)) {
+                    ++uianim_lines;
+                    printf("UIANIM new %.0f node %llx vt %llx at %.1f %.1f %.1f x %.1f -> %.1f %.1f %.1f x %.1f\n", now,
+                           (unsigned long long)(state - 0x280), (unsigned long long)(RD64(state - 0x280) - (uintptr_t)g), c[0], c[1],
+                           c[2], c[3], t[0], t[1], t[2], t[3]);
+                }
+                uianim_seen[slot].hold_until = uianim_seen[slot].pop_until = 0.0;
+                uianim_seen[slot].out_from = uianim_seen[slot].out_until = 0.0;
+                uianim_seen[slot].slid = 1;
+                /* a new button: grows from a sliver to a button's size (not a panel holding others) */
+                const int grows = (c[2] <= 20.0f || c[3] <= 20.0f) && (t[2] - c[2] > 8.0f || t[3] - c[3] > 8.0f);
+                if (uipop_on && grows && t[2] > 20.0f && t[3] > 20.0f && t[2] <= 1600.0f && t[3] <= 200.0f) {
+                    if (now - uipop_burst_t > 150.0) {
+                        uipop_burst_t = now;
+                        uipop_burst_n = 0;
+                        uiburst_count[++uiburst_id % UI_BURSTS] = 0;
+                        /* the Pod (not paused): its buttons beside the planet come in from the right */
+                        char details[96], where[96];
+                        runtime_lbp3_place(details, sizeof(details), where, sizeof(where));
+                        uipop_sideways = !strncmp(details, "In the Pod", 10) && !strstr(where, "Paused");
+                    }
+                    uianim_seen[slot].sideways = uipop_sideways;
+                    uianim_seen[slot].burst_in = uiburst_id;
+                    ++uiburst_count[uiburst_id % UI_BURSTS];
+                    const double wait = UiBurstWait + fmin(uipop_burst_n++ * UiPopStagger, UiPopStaggerMax);
+                    uianim_seen[slot].hold_until = now + wait;
+                    uianim_seen[slot].pop_until = now + wait + UiPopMs;
+                    uianim_seen[slot].slid = 0;
+                }
+            }
+            if (uipop_on && ok) {
+                const float *tt = (const float *)(uintptr_t)target;
+                /* closing: a box whose target shrinks to a sliver slides away first (in turn, like coming in) */
+                if (!fresh && uianim_seen[slot].th > 20.0f && uianim_seen[slot].th <= 200.0f && uianim_seen[slot].tw <= 1600.0f &&
+                    tt[3] <= 20.0f && uianim_seen[slot].out_until <= now) {
+                    if (now - uiout_burst_t > 150.0) {
+                        uiout_burst_t = now;
+                        uiout_burst_n = 0;
+                        uiburst_count[++uiburst_id % UI_BURSTS] = 0;
+                    }
+                    uianim_seen[slot].burst_out = uiburst_id;
+                    ++uiburst_count[uiburst_id % UI_BURSTS];
+                    uianim_seen[slot].out_from = now + UiBurstWait + fmin(uiout_burst_n++ * UiOutStagger, UiOutStaggerMax);
+                    uianim_seen[slot].out_until = uianim_seen[slot].out_from + UiOutMs;
+                    if (uimap_on && uianim_lines < 6000) { ++uianim_lines; printf("UIANIM out %.0f node %llx %s\n", now, (unsigned long long)(state - 0x280), uianim_seen[slot].sideways ? "right" : "up"); }
+                }
+                uianim_seen[slot].tw = tt[2];
+                uianim_seen[slot].th = tt[3];
+                if (now < uianim_seen[slot].out_until && now >= uianim_seen[slot].out_from &&
+                    uiburst_count[uianim_seen[slot].burst_out % UI_BURSTS] < UI_BURST_MIN) {
+                    uianim_seen[slot].out_until = 0.0; /* alone: not a menu closing */
+                }
+                if (now < uianim_seen[slot].out_until) {
+                    /* holds its size until its turn, then slides away (up, or to the right in the Pod) as it shrinks */
+                    const float p = now < uianim_seen[slot].out_from ? 0.0f : (float)((now - uianim_seen[slot].out_from) / UiOutMs);
+                    const float in = p * p * (2.70158f * p - 1.70158f); /* ease-in-back: a small wind-up, then away */
+                    const float *c = (const float *)(uintptr_t)state;
+                    memcpy(popped, (const void *)(uintptr_t)target, NODE_ANIM_BYTES);
+                    float *r = (float *)popped;
+                    if (p <= 0.0f) { r[2] = c[2]; r[3] = c[3]; } /* not yet: keeps its size */
+                    if (uianim_seen[slot].sideways) r[0] += UiSlideSide * in;
+                    else r[1] -= UiSlide * in;
+                    aim = (uint64_t)(uintptr_t)popped;
+                    goto step;
+                }
+                if (uianim_seen[slot].hold_until > 0.0 && now >= uianim_seen[slot].hold_until && !uianim_seen[slot].slid &&
+                    uiburst_count[uianim_seen[slot].burst_in % UI_BURSTS] < UI_BURST_MIN) {
+                    uianim_seen[slot].slid = 1; /* alone: not a menu opening, grows as the game has it */
+                    uianim_seen[slot].pop_until = 0.0;
+                }
+                if (now < uianim_seen[slot].hold_until) return; /* its turn has not come: stays as it is */
+                if (!uianim_seen[slot].slid) {
+                    /* its turn: it drops in from above its place (the game's spring brings it down) */
+                    uianim_seen[slot].slid = 1;
+                    float *st = (float *)(uintptr_t)state;
+                    const float *t = (const float *)(uintptr_t)target;
+                    if (uianim_seen[slot].sideways) st[0] = t[0] + UiSlideSide;
+                    else st[1] = t[1] - UiSlide;
+                }
+                if (now < uianim_seen[slot].pop_until) {
+                    /* the drop: where the game aims the box runs down from above its place on an ease-out-back
+                     * curve (past its place a little, then back: the bounce), a little big while it lands */
+                    const float p = (float)((now - uianim_seen[slot].hold_until) / UiPopMs);
+                    const float q = p - 1.0f, back = 1.0f + 2.70158f * q * q * q + 1.70158f * q * q; /* 0 -> 1, past 1 */
+                    const float big = 1.0f + (UiPop - 1.0f) * sinf(3.14159265f * fminf(p * 1.4f, 1.0f));
+                    memcpy(popped, (const void *)(uintptr_t)target, NODE_ANIM_BYTES);
+                    float *r = (float *)popped;
+                    const float dw = r[2] * (big - 1.0f), dh = r[3] * (big - 1.0f);
+                    if (uianim_seen[slot].sideways) { r[0] += UiSlideSide * (1.0f - back) - dw * 0.5f; r[1] -= dh * 0.5f; }
+                    else { r[0] -= dw * 0.5f; r[1] += -UiSlide * (1.0f - back) - dh * 0.5f; }
+                    r[2] += dw; r[3] += dh;
+                    aim = (uint64_t)(uintptr_t)popped;
+                }
+            }
+        }
+    }
     { const int ph = call_phase ? *call_phase : 0; if (ph >= 0 && ph < 3) ++ui_calls[1][ph][ui_node_window != 0]; }
     const double hook_t0 = ui_node_window ? now_ms() : 0;
     if (ui_node_window && state) {
@@ -8840,7 +9052,8 @@ static ABI void lbp3_node_anim_hook(uint64_t state, uint64_t velocity, uint64_t 
         }
     }
     if (hook_t0) ui_cost_ms += now_ms() - hook_t0;
-    ((NodeAnimFn)GADDR(G_NODE_ANIM))(state, velocity, target, params);
+step:
+    ((NodeAnimFn)GADDR(G_NODE_ANIM))(state, velocity, aim, params);
 }
 static void ui_anims_mid(int interpolate) {
     ui_anims_mod = 0;
@@ -10090,10 +10303,51 @@ static void f112_sub_restore(void) { /* 0xbc16: the game's value back (the next 
 
     }
 }
+/* LBP3 Reimagined: UI map (LBPPC_UIMAP=1, diagnostics): which game code places which gooey nodes, and when. Each caller
+ * (return site) of the node SetTransform is a piece of some menu; a site that starts setting nodes after a quiet spell is
+ * a menu opening ("UIMAP on"), one that stops for 0.6 s a menu closing ("UIMAP off", with its nodes, the area their
+ * translations covered and their scales). The Pod computer menu, the pause menu and Settings are told apart this way. */
+typedef struct { uint32_t ret, sets; double first, last; int active, nn; uint64_t nodes[64]; float x0, x1, y0, y1, s0, s1; } UiMapSite;
+static UiMapSite uimap_sites[512];
+static int uimap_n;
+static double uimap_tick;
+static void uimap_note(uint32_t ret, uint64_t node, const Mat16 *m) {
+    const double now = now_ms();
+    UiMapSite *u = NULL;
+    for (int i = 0; i < uimap_n; ++i) if (uimap_sites[i].ret == ret) { u = &uimap_sites[i]; break; }
+    if (!u) { if (uimap_n == 512) return; u = &uimap_sites[uimap_n++]; memset(u, 0, sizeof(*u)); u->ret = ret; }
+    if (!u->active) {
+        u->active = 1; u->sets = 0; u->nn = 0; u->first = now;
+        u->x0 = u->x1 = m->m[12]; u->y0 = u->y1 = m->m[13]; u->s0 = u->s1 = m->m[0];
+        printf("UIMAP on %.0f ret %x node %llx at %.1f %.1f scale %.3f\n", now, ret, (unsigned long long)node, m->m[12], m->m[13], m->m[0]);
+    }
+    ++u->sets; u->last = now;
+    int seen = 0;
+    for (int i = 0; i < u->nn; ++i) if (u->nodes[i] == node) { seen = 1; break; }
+    if (!seen && u->nn < 64) u->nodes[u->nn++] = node;
+    if (m->m[12] < u->x0) u->x0 = m->m[12]; if (m->m[12] > u->x1) u->x1 = m->m[12];
+    if (m->m[13] < u->y0) u->y0 = m->m[13]; if (m->m[13] > u->y1) u->y1 = m->m[13];
+    if (m->m[0] < u->s0) u->s0 = m->m[0]; if (m->m[0] > u->s1) u->s1 = m->m[0];
+    if (now - uimap_tick > 250.0) {
+        uimap_tick = now;
+        for (int i = 0; i < uimap_n; ++i) {
+            UiMapSite *q = &uimap_sites[i];
+            if (q->active && now - q->last > 600.0) {
+                q->active = 0;
+                printf("UIMAP off %.0f ret %x after %.0f ms: %u sets, %d nodes, x %.1f..%.1f y %.1f..%.1f scale %.3f..%.3f\n", now, q->ret,
+                       q->last - q->first, q->sets, q->nn, q->x0, q->x1, q->y0, q->y1, q->s0, q->s1);
+            }
+        }
+        fflush(stdout);
+    }
+}
+
 /* LBP3_60FPS_NODEDBG=1 (diagnostics): gooey node SetTransform 0x634270 (node+0x90 = 4x4 matrix, a vtable method
  * without direct callers) is entered through a jump to this hook; every set that changes the matrix is logged. */
 static ABI void lbp3_node_set_hook(uint64_t node, const Mat16 *m) {
     Mat16 *dst = (Mat16 *)(uintptr_t)(node + 0x90);
+    if (uimap_on < 0) { const char *e = getenv("LBPPC_UIMAP"); uimap_on = e && *e == '1'; }
+    if (uimap_on) uimap_note((uint32_t)((uintptr_t)__builtin_return_address(0) - (uintptr_t)g), node, m);
     if (node_dbg && node_dbg_lines < 300000 && memcmp(dst, m, sizeof(Mat16))) {
         ++node_dbg_lines;
         printf("NODE %.1f ph%d w%d p%u ret %llx node %llx t %.3f %.3f %.3f -> %.3f %.3f %.3f s %.4f -> %.4f\n", now_ms(), call_phase ? *call_phase : -1, ui_node_window, pose_pass,
@@ -12426,6 +12680,16 @@ static int lbp3_slot_kind(uint64_t game) {
     default: return SK_UNKNOWN;
     }
 }
+/* LBP3 Reimagined: the level slot the game is on or going to (game+0x2f8 LevelSlotTag type, -1 unknown) and
+ * CurrentLevelIsPod (game+0x4f5): the loading screen's picture (gpu/shim/lbp3_reimagined.cpp). Any thread. */
+int runtime_lbp3_slot(int *is_pod) {
+    *is_pod = 0;
+    const uint64_t game = g && mem_readable((uint64_t)(uintptr_t)GADDR(D_GAME), 8) ? RD64(GADDR(D_GAME)) : 0;
+    if (!game || !mem_readable(game + 0x2f8, 8) || !mem_readable(game + 0x4f0, 8)) return -1;
+    /* bit 0: CurrentLevelIsPod; bit 1: PlayOrEditMode is create (game+0x108 == 1) */
+    *is_pod = (RD8(game + 0x4f5) != 0) | (mem_readable(game + 0x108, 4) && RD32(game + 0x108) == 1) << 1;
+    return (int)RD32(game + 0x2f8);
+}
 /* ---- Discord status (src/runtime_discord.c): where the player is, read from any thread ----
  * First version from known fields: player+0xb08 UI word (R16c: 0x1 playing, 0x80 Popit, 0x400 Popit
  * closing, 0x4000 pause menu), the local player count (game+0x3c8) and the loaded level (game+0x70,
@@ -12544,7 +12808,22 @@ void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t 
     else if (mode == 5 && name[0]) snprintf(details, details_size, "Playing %s", name);
     else snprintf(details, details_size, "Playing a level");
     /* The second line only when it adds something. */
-    const char *doing = ui & 0x4000 ? "Paused" : ui & 0x480 ? "In the Popit" : "";
+    /* LBP3 Reimagined: the pause bit (0x4000) is set only while the pause menu itself is up: a screen opened from it
+     * (Save As on the moon, its naming keyboard) clears it, though the game stays paused. So "Paused" holds from the
+     * bit until the player word is back to what it was before pausing (play resumed), the Popit opens, or the level
+     * changes. */
+    static uint32_t ui_before_pause, ui_last_plain;
+    static uint64_t paused_level;
+    static int paused_latch;
+    if (ui & 0x4000) {
+        if (!paused_latch) ui_before_pause = ui_last_plain;
+        paused_latch = 1;
+        paused_level = level;
+    } else if (paused_latch && (level != paused_level || ui == ui_before_pause || (ui & 0x480))) {
+        paused_latch = 0;
+    }
+    if (!paused_latch) ui_last_plain = ui;
+    const char *doing = paused_latch ? "Paused" : ui & 0x480 ? "In the Popit" : "";
     if (np > 1 && np <= 4) snprintf(state, state_size, "%s%s%u players", doing, doing[0] ? ", " : "", np);
     else snprintf(state, state_size, "%s", doing);
 }
@@ -13151,6 +13430,11 @@ int runtime_lbp3_tags(struct Lbp3Tag *out, int max) {
         ++n;
     }
     return n;
+}
+uint64_t runtime_guest_code_offset(uint64_t address) {
+    if (!g || address < (uint64_t)(uintptr_t)g) return (uint64_t)-1;
+    const uint64_t off = address - (uint64_t)(uintptr_t)g;
+    return off < 0x105cf20 ? off : (uint64_t)-1;
 }
 #else /* !_WIN32: lbppc (merge step S1) */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {

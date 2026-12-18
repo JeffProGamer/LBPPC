@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -31,21 +32,31 @@ public:
         // round (an ellipse) or boxy
         float refl_x0 = 0.0f, refl_y0 = 0.0f, refl_x1 = 0.0f, refl_y1 = 0.0f;
         float refl_strength = 0.0f, refl_round = 0.0f;
+        // LBP3 Reimagined: the colour the sun pass's contact shadows darken toward (0,0,0: plain darkening)
+        float sun_shadow_r = 0.0f, sun_shadow_g = 0.0f, sun_shadow_b = 0.0f;
         // LBP3 Reimagined SSR (post_process_ssr only): the mirror's front plane (world z), 1 to march the scene depth,
         // the level's view-projection and its inverse (row-major: clip = M * (x, y, z, 1))
-        float refl_plane_z = 0.0f, refl_ssr = 0.0f, refl_pad0 = 0.0f, refl_pad1 = 0.0f;
+        float refl_plane_z = 0.0f, refl_ssr = 0.0f;
+        float has_hudless = 0.0f; // 1: the frame before its UI is bound (the effects leave the UI alone)
+        float refl_debug = 0.0f; // 2: the diagnostic picture
+        float pad0 = 0.0f;       // the matrices start on 16 bytes, as std430 places a mat4
         float vp[16]{}, inv_vp[16]{};
     };
-    static_assert(sizeof(Settings) == 224, "post_process.frag push constants");
+    static_assert(sizeof(Settings) == 240, "post_process.frag push constants");
+    static_assert(offsetof(Settings, vp) == 112, "post_process.frag: vp sits at 112 (16-byte aligned mat4)");
     /// The block the variant without SSR declares (everything before the matrices' plane / flags).
-    static constexpr u32 BaseSettingsSize = 80;
+    static constexpr u32 BaseSettingsSize = 92;
+    static_assert(offsetof(Settings, refl_plane_z) == BaseSettingsSize, "the SSR fields follow the base block");
 
     /// `ssr`: the variant with screen-space reflections (the device allows a 224-byte push constant block).
     void Create(vk::Device device, vk::Format surface_format, bool ssr = false);
 
-    /// `depth`: the scene depth (General layout) for SSR, or null.
+    /// `depth`: the scene depth (General layout) for SSR, or null. `hudless`: the same frame before the game's UI
+    /// (shader-read layout), or null.
     void Render(vk::CommandBuffer cmdbuf, vk::ImageView input, vk::Extent2D input_size,
-                Frame& output, Settings settings, vk::ImageView depth = {});
+                Frame& output, Settings settings, vk::ImageView depth = {}, vk::ImageView hudless = {},
+                vk::ImageView unscaled = {});
+    // `unscaled`: the frame itself before upscaling (the size of `hudless`): where the two differ is the UI.
 
     [[nodiscard]] bool HasSsr() const noexcept {
         return has_ssr;

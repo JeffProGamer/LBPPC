@@ -35,6 +35,9 @@
 #include "video_core/renderer_vulkan/vk_low_latency.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "lbp3_drawdiff.h" // lbp3 F75 (merge M-R8): their effect capture
+
+// lbppc: Reimagined (lbp3_reimagined.cpp): the draws of the last game frame
+extern std::atomic<unsigned> g_reimagined_frame_draws;
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 extern "C" void bbgpu_note_game_frame(void); // gpu/bbgpu.h
@@ -464,6 +467,12 @@ void VideoOutDriver::Flip(const Request& req) {
     if ((req.lbp3_kind & 0xff) != 'E') {
         BbOverlay::NoteGameFrame();
         bbgpu_note_game_frame(); // lbppc: the mouse as the touchpad moves once a game frame
+        // lbppc: the draws of the last game frame (with its extra frame): Reimagined's loading screen tells the
+        // game's import screen (the same count every frame) from the Pod with it
+        static u64 draws_before;
+        const u64 draws_now = BbStats::draws.load(std::memory_order_relaxed);
+        g_reimagined_frame_draws.store(static_cast<u32>(draws_now - draws_before), std::memory_order_relaxed);
+        draws_before = draws_now;
     }
 
     // bbport: BB_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.

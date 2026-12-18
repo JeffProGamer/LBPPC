@@ -3495,7 +3495,9 @@ int main(int argc, char **argv) {
         static const Lbp3RuntimeServices services={runtime_trophy_count,runtime_trophy_get,runtime_pad_player,
                                                    runtime_file_user_dir,runtime_lbp3_place,
                                                    runtime_lbp3_environment,runtime_lbp3_tags,
-                                                   runtime_lbp3_camera};
+                                                   runtime_lbp3_camera,runtime_lbp3_loading_screen,
+                                                   runtime_lbp3_slot,runtime_lbp3_loading_alpha,
+                                                   runtime_importing,runtime_lbp3_badge_active};
         lbp3gpu_set_runtime(&services);
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,bbgpu_symbol_count());
     }

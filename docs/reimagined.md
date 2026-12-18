@@ -74,13 +74,14 @@ pass or image:
 Presets: **Low** 16 steps, **Medium** 32, **High** 64 (plus 4 to 16 shadow steps). Off, it is one uniform branch.
 
 **Insert > Display > Sun raycast (Reimagined):** Sun raycast, Quality, Sun pitch, Sun yaw, Ray intensity,
-Scatter / fog, Shadow softness — live, in play and in Create mode. It only reads the finished picture: the game's
+Scatter / fog, Shadow softness, Shadow tint (red / green / blue: the colour shade darkens toward; all 0 is plain dark
+shadow) — live, in play and in Create mode. It only reads the finished picture: the game's
 simulation, physics and the level thermometer are not touched.
 
 Limits (screen space, no depth buffer at this point): the shafts come from bright parts of the picture, not from the
 level's real geometry, and the pass also lies over the game's own HUD, which LBP3 draws into the same image. Off by
 default (`lbppc.ini sun_raycast=0`; `sun_quality`, `sun_pitch`, `sun_yaw`, `sun_intensity`, `sun_scatter`,
-`sun_shadow_softness`).
+`sun_shadow_softness`, `sun_shadow_tint=r,g,b`).
 
 Performance is not yet measured on an RTX 3050; the cost scales with output pixels x steps (1440p Medium is about
 120 M texture reads a frame).
@@ -96,6 +97,32 @@ Nothing on disk changes: delete the file to undo it. The log names the first 32 
 Most LBP3 textures and materials sit inside `.farc` archives, loaded by hash: overriding one means replacing the
 archive, or a loose file where the game loads it by path. Use mods offline (a changed file can make your game differ
 from other players').
+
+## Archived levels: on demand, in a capped cache
+
+`tools/level_cache.py`, used by `server/windows/archive_proxy.py`, `tools/archive_import.py` and the launcher's
+**Extras > Level cache** window (`launcher/level_cache_window.py`). Nothing is downloaded in bulk: a level's files are
+fetched from the archive when the game asks for them (checked against their SHA-1) and kept in
+`E:\LBP3 REIMAGINED\level_cache\` (`LBPPC_LEVEL_CACHE` moves it; Refresh's `dry.json` points there, rewritten on each
+start; a server's older `<server>\archive` folder is moved in on its next start).
+
+- **Cap:** default 5 GB (the window, or `python tools/level_cache.py cap <GB>`). Past it, the files used longest ago
+  are deleted, never a pinned level's and never one used in the last 15 minutes; a deleted file is fetched again when
+  next asked for.
+- **Index:** `level_cache\level_index.sqlite`: imported levels (name, author, game), when each was last played,
+  favourites. The private server's existing levels are added when the proxy starts (`sync`).
+- **Pin for offline play:** all of a level's files now, kept through every clean-up.
+- **Starter pack:** the archive's most hearted levels, imported, downloaded in full and pinned, up to about 1.5 GB (the
+  cap is raised to hold it).
+- Command line: `python tools/level_cache.py status | sync | cap | clean | list | search | history | pin | unpin |
+  favourite | starter`.
+
+## Loading tips
+
+`scripts/loading_tips.py`: at every start, the game's own "Did you know" lines are read out of the player's copy (its
+English text table) into `out/loading_tips.txt`, which the loading card shows (`LBPPC_REIMAGINED_TIPS`). Only their
+keys are in the repository; entries longer than 240 characters (paragraphs, not tips) are left out. None found: the
+card's own Reimagined tips.
 
 ## Save backups before every write
 

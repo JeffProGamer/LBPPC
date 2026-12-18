@@ -892,6 +892,11 @@ void SunRaycastRows() {
     Hint("How much haze the light shafts scatter in.");
     Slider("Shadow softness##sun", r.sun_shadow_softness, 0.0f, 1.0f);
     Hint("0: crisp contact shadows, 1: soft and wide.");
+    Slider("Shadow tint red##sun", r.sun_shadow_tint_r, 0.0f, 1.0f);
+    Slider("Shadow tint green##sun", r.sun_shadow_tint_g, 0.0f, 1.0f);
+    Slider("Shadow tint blue##sun", r.sun_shadow_tint_b, 0.0f, 1.0f);
+    Hint("The colour shade takes on. All 0: plain dark shadows. A little blue (0.10, 0.14, 0.30): cool skylit shade "
+         "against the warm sun.");
     ImGui::EndDisabled();
     PageSection("REFLECTION chips (Reimagined)");
     Checkbox("REFLECTION chips", r.reflection_chips);
@@ -916,6 +921,9 @@ void BadgeRows() {
         Reimagined::ReplayBadge();
     }
     ImGui::EndDisabled();
+    Checkbox("Reimagined loading screens", r.loading);
+    Hint("While the game starts up: REIMAGINED stamped at the bottom. While a level loads: a card in the corner with "
+         "the spinning medallion, a sewn loading line and tips. The game's own loading screens stay as they are.");
 }
 
 void DisplayRows() {
@@ -3803,7 +3811,7 @@ bool Visible() {
     return initialized && (menu_open || BbMenuRequest::Waiting() || text_entry_active || BbInvite::BoxShown() ||
                            WarningActive() ||
                            ReadoutsOn() || trophy_pending || Lbp3Record::Active() || choice_active ||
-                           BbBugReport::ToastActive() || Reimagined::BadgeVisible());
+                           BbBugReport::ToastActive() || Reimagined::BadgeVisible() || Reimagined::LoadingVisible());
 }
 
 // lbp3 (merge M-R8; their BeginChoice / PollChoice)
@@ -4020,6 +4028,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     BugReportToast(); // lbp3 (merge M-R8)
     Reimagined::DrawBadge(io.DeltaTime, base_scale); // LBP3 Reimagined: the top-left version badge
+    Reimagined::DrawLoading(io.DeltaTime, base_scale); // and the loading screens
     if (trophy_seconds >= 0.0f) {
         TrophyNoticeBox();
     }

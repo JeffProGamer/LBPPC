@@ -387,7 +387,7 @@ std::string RestartNote(const Values& values) {
 }
 
 namespace {
-// Upstream credits and licences stay as the licences ask (README, LICENSE, the launcher's About page list them all).
+// Upstream credits and licences stay as the licences ask (README and LICENSE list them all).
 constexpr AboutBlock AboutBlocks[] = {
     {nullptr, "A PC port of LittleBigPlanet 3 (PS4) that runs natively. Free and unofficial.", false},
     {"Team",
@@ -398,12 +398,18 @@ constexpr AboutBlock AboutBlocks[] = {
      "shadPS4 (GPL 2.0 or later) and its LittleBigPlanet 3 work by sgdc3; the Bloodborne PC port (bbport) and its "
      "contributors; gow3_pc by FelipePrado0; Dear ImGui (MIT); SDL 3 (zlib); FFmpeg (GPL); AMD FidelityFX FSR (MIT); "
      "NVIDIA DLSS SDK; DejaVu Sans (Bitstream Vera license); Inter, Fredoka and Patrick Hand (SIL Open Font License "
-     "1.1) and Tabler Icons (MIT) for this menu. The full list is in the README and the launcher's About page.",
+     "1.1) and Tabler Icons (MIT) for this menu. The full list is in the README.",
+     true},
+    {"Online",
+     "Online play uses the Refresh server (AGPL 3.0) and shadNet by the shadPS4 team (GPL 2.0 or later), run apart "
+     "from the game. A private server on this PC uses Refresh and PostgreSQL (PostgreSQL License), downloaded from "
+     "their own projects, and community levels from the archive of LittleBigPlanet's online levels.",
      true},
     // M-R17: LICENSE is the GPL 3.0 (the menu said 2.0); files under GPL 2.0 or later or MIT keep their own lines.
     {"Licence",
-     "Free software under the GNU GPL 3.0 or later (LICENSE). Some files are under the GPL 2.0 or later or the MIT "
-     "licence, as their own notices say.",
+     "Free software under the GNU GPL 3.0 or later (LICENSE). Some files are under the GPL 2.0 or later "
+     "(LICENSE-GPL-2.0) or the MIT licence, as their own notices say; third-party code and fonts keep their own "
+     "licences beside them.",
      true},
     {nullptr,
      "Not affiliated with Sony Interactive Entertainment, Media Molecule or Sumo Digital. You need your own copy of "

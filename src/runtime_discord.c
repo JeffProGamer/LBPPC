@@ -195,6 +195,15 @@ static void *discord_thread(void *arg) {
             printf("Discord: connected\n");
             sent[0] = 0;
         }
+        /* LBP3 Reimagined: the edition on the status's second line (with the place's detail, when it has one); the
+         * "Starting up" / "Loading" moments read as one "Loading" (they flip back and forth while the game boots) */
+        if (!strcmp(details, "Starting up")) snprintf(details, sizeof(details), "Loading");
+        if (!details[0]) snprintf(details, sizeof(details), "Playing");
+        {
+            char edition[128];
+            snprintf(edition, sizeof(edition), "LBP3 (REIMAGINED) v1.30%s%s", state[0] ? " \xc2\xb7 " : "", state);
+            snprintf(state, sizeof(state), "%s", edition);
+        }
         char key[512];
         snprintf(key, sizeof(key), "%s|%s", details, state);
         if (!strcmp(key, sent) || now - last_sent < 4) continue;
@@ -204,7 +213,7 @@ static void *discord_thread(void *arg) {
         snprintf(json, sizeof(json),
                  "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"%u\",\"args\":{\"pid\":%ld,\"activity\":{"
                  "%s%s%s%s%s%s\"timestamps\":{\"start\":%lld},\"assets\":{\"large_image\":\"lbppc\","
-                 "\"large_text\":\"LittleBigPlanet 3 on LBPPC\"}}}}",
+                 "\"large_text\":\"LBPPC - LBP3 (REIMAGINED)\"}}}}", /* LBP3 Reimagined: the edition's name */
                  ++updates,
 #ifdef _WIN32
                  (long)GetCurrentProcessId(),

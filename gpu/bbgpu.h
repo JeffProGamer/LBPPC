@@ -79,6 +79,16 @@ void bbgpu_mouse_frame(BbMouseFrame *out);
 void bbgpu_note_game_frame(void); /* the GPU thread, at each game flip */
 /* Closes the game as the window's close button does (Quit Game in the pause menu). Any thread. */
 void bbgpu_request_quit(void);
+/* LBP3 Reimagined: adds the RAYCAST and REFLECTION effects to a photo the game is saving (sceJpegEncEncode): `rgb` packed
+ * 8-bit RGB, width x height, changed in place. Waits for the next two frames (at most half a second). 1: added. */
+int bbgpu_photo_effects(uint8_t *rgb, uint32_t width, uint32_t height);
+/* The game's memory at [address, address + size) was changed outside the game (LBPPC's own writes): textures and buffers
+ * made from it are reloaded. Any thread. */
+void bbgpu_invalidate_memory(uint64_t address, uint64_t size);
+/* LBP3 Reimagined: the finished photo (RGBA rows of `pitch` bytes, width x height) written into the GPU images over the
+ * game's memory at the given addresses (the photo and its copies): the picture the game shows is made from those. The
+ * pixels are copied; the upload happens at the next frame. */
+void bbgpu_photo_upload(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t pitch, const uint64_t *addresses, int count);
 /* The PC settings button in LBP3's own Settings screen (scripts/settings_menu.py, bbport_game_menu.cpp): the
  * text for one of its LAMS.Translate keys (title, the button's label or description, or a press, which asks the
  * in-game menu to open and returns empty text), or NULL for any other key. The game's thread. */
