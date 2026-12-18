@@ -146,7 +146,7 @@ def load(paths, args):
     # The copy's tables belong to Refresh's role, as in the original
     db.query("DO $$ DECLARE r record; BEGIN "
              "FOR r IN SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-             "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'S', 'v', 'm') LOOP "
+             "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm') LOOP "
              "EXECUTE format('ALTER %s public.%I OWNER TO refresh', "
              "CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' "
              "ELSE 'TABLE' END, r.relname); END LOOP; "
