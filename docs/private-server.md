@@ -150,6 +150,16 @@ search and the Community page's lists (Newest, Team Picks, Random, Most Played),
 The game is online while it uses the server, so online rules apply (`LBPPC_60FPS_ONLINE` for the frame rate). For
 offline play again, put the `#` back. **Play online** with a server filled in always wins over `private_server`.
 
+## Keeping it running (LBP3 Reimagined)
+
+`private_server.py keep` checks every minute that PostgreSQL, Refresh and the proxy answer, and starts any that
+don't (log: `logs/keeper.log`). A Windows Task Scheduler task, "LBP3 Reimagined server", runs it when you sign
+in, outside any app, so the server no longer stops when the app that started it closes or updates. `stop`
+pauses the keeper until the next `start`. To remove the task:
+```powershell
+Unregister-ScheduledTask -TaskName "LBP3 Reimagined server" -Confirm:$false
+```
+
 ## Stopping it
 
 ```powershell

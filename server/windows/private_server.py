@@ -295,6 +295,7 @@ def move_old_archive(paths):
 def start(paths, args):
     if not paths.refresh_exe.is_file() or not (paths.pgdata / 'PG_VERSION').is_file():
         raise SystemExit('Not set up yet: python server/windows/private_server.py setup')
+    (paths.root / 'keeper.paused').unlink(missing_ok=True)  # the keeper (if any) looks after it again
     values = load_secrets(paths)
     move_old_archive(paths)
     write_refresh_config(paths, values['db_password'])  # a server set up before the proxy: Refresh moves to its port
@@ -328,7 +329,42 @@ def start(paths, args):
         '(docs/private-server.md).')
 
 
+def keep(paths, args):
+    """LBP3 Reimagined: keeps the server running (Task Scheduler starts this at sign-in, outside any app): every minute,
+    any part that isn't answering is started again. `stop` pauses it (keeper.paused) until the next `start`."""
+    import datetime
+    lock = paths.root / 'keeper.pid'
+    try:
+        other = int(lock.read_text())
+        if other != os.getpid() and subprocess.run(['tasklist', '/FI', f'PID eq {other}', '/NH'], capture_output=True,
+                                                   text=True, creationflags=NO_WINDOW).stdout.count(str(other)):
+            raise SystemExit('Another keeper is running')
+    except (OSError, ValueError):
+        pass
+    lock.write_text(str(os.getpid()))
+    paths.logs.mkdir(parents=True, exist_ok=True)
+
+    def note(text):
+        with open(paths.logs / 'keeper.log', 'a', encoding='utf-8') as log:
+            log.write(datetime.datetime.now().strftime('[%Y-%m-%d %H:%M:%S] ') + text + '\n')
+
+    note(f'Keeper started (pid {os.getpid()})')
+    while True:
+        if not (paths.root / 'keeper.paused').exists():
+            down = [name for name, port in (('PostgreSQL', DB_PORT), ('Refresh', REFRESH_INTERNAL_PORT),
+                                            ('proxy', REFRESH_PORT)) if not port_open(port)]
+            if down:
+                note(f'Not answering: {", ".join(down)}; starting')
+                try:
+                    start(paths, argparse.Namespace(console=False, keeper=True))
+                    note('Running again')
+                except (SystemExit, Exception) as error:  # try again next minute
+                    note(f'Start failed: {error}')
+        time.sleep(60)
+
+
 def stop(paths, _args):
+    (paths.root / 'keeper.paused').write_text('stopped with private_server.py stop; start resumes the keeper\n')
     if kill(paths, 'proxy'):
         say('Archive proxy stopped')
     if kill(paths, 'refresh'):
@@ -378,14 +414,15 @@ def player(paths, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('command', choices=('setup', 'start', 'stop', 'status', 'player'))
+    parser.add_argument('command', choices=('setup', 'start', 'stop', 'status', 'player', 'keep'))
     parser.add_argument('name', nargs='?', help='player: the online name')
     parser.add_argument('--dir', default=os.environ.get('LBPPC_PRIVATE_SERVER_DIR', str(DEFAULT_DIR)),
                         help='the server\'s folder (default: %(default)s)')
     parser.add_argument('--console', action='store_true', help='start: show Refresh\'s log in a window of its own')
     args = parser.parse_args()
     paths = Paths(args.dir)
-    {'setup': setup, 'start': start, 'stop': stop, 'status': status, 'player': player}[args.command](paths, args)
+    {'setup': setup, 'start': start, 'stop': stop, 'status': status, 'player': player,
+     'keep': keep}[args.command](paths, args)
 
 
 if __name__ == '__main__':
