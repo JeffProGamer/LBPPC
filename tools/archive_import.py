@@ -470,8 +470,10 @@ class Server:
         if token and self.api_token:
             headers['Authorization'] = self.api_token
         data = json.dumps(body).encode() if body is not None else None
+        # A bodyless call with the default method is a read (GET); an explicit method (GET, DELETE, PUT...) is kept.
+        verb = 'GET' if (data is None and method == 'POST') else method
         try:
-            reply = http(f'{self.base}/api/v3/{route}', data, headers, method if data is not None else 'GET')
+            reply = http(f'{self.base}/api/v3/{route}', data, headers, verb)
         except urllib.error.HTTPError as error:
             reply = error.read()
         try:

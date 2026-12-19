@@ -99,12 +99,19 @@ def main():
             raise SystemExit(f'Could not make it a Team Pick: {reply.get("error", reply)}')
     say(f'Giveaway level {level["levelId"]} is a Team Pick (and in the news)')
 
-    # Earlier giveaway levels of the account that the manifest no longer names: no longer featured
+    # Earlier giveaway levels of the account that the manifest no longer names (their file is gone from the manifest,
+    # so the old level can't be downloaded): removed if the account may, otherwise just unfeatured.
     earlier = server.api(f'levels/byUser?u={ACCOUNT}&count=100', method='GET').get('data') or []
     for old in earlier:
-        if old.get('rootLevelHash') != giveaway and old.get('teamPicked'):
-            server.api(f'admin/levels/id/{old["levelId"]}/removeTeamPick', {})
-            say(f'Level {old["levelId"]} is no longer featured (not the manifest\'s giveaway level any more)')
+        if old.get('rootLevelHash') == giveaway:
+            continue
+        deleted = server.api(f'admin/levels/id/{old["levelId"]}', method='DELETE')
+        if deleted.get('success'):
+            say(f'Removed the superseded giveaway level {old["levelId"]}')
+        else:
+            if old.get('teamPicked'):
+                server.api(f'admin/levels/id/{old["levelId"]}/removeTeamPick', {})
+            say(f'Level {old["levelId"]} is no longer featured (superseded; not removed: {deleted.get("error", "no permission")})')
 
 
 if __name__ == '__main__':
