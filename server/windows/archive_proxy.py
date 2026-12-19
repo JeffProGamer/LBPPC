@@ -35,6 +35,9 @@ import level_cache  # noqa: E402  (LBP3 Reimagined: the cache's size cap, pins a
 RESOURCE = re.compile(r'^/lbp/r/([0-9a-f]{40})$')
 # LBP3 Reimagined: the website's pictures (level icons, profile pictures) come from the archive on demand too
 API_IMAGE = re.compile(r'^/api/v3/assets/([0-9a-f]{40})/image$')
+# LBP3 Reimagined: the website asks for a level's bigger preview image (the archive's "thumbnail", a still image that
+# ~163k levels have); this returns its SHA1 (then the site shows it through the normal image route), or null.
+THUMB = re.compile(r'^/reimagined/thumb/(\d+)$')
 DROPPED_STREAM_FILTERS = ('excludeFriends', 'excludeMyself')
 HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade',
               'content-length'}
@@ -168,7 +171,34 @@ class Archive:
 class Proxy(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     archive: Archive = None
+    dry_db: Path = None  # the archive's database (archive-db/dry.db), for a level's bigger preview image
     upstream = ('127.0.0.1', private_server.REFRESH_INTERNAL_PORT)
+
+    def serve_thumbnail(self, level_id):
+        """The level's archived "thumbnail" (a still preview image) SHA1, or null. The site then shows it through the
+        normal image route; the level's own id is the archive slot id (a primary-key lookup, so this is instant)."""
+        import sqlite3
+        thumbnail = None
+        try:
+            if self.dry_db and self.dry_db.is_file():
+                connection = sqlite3.connect(f'file:{self.dry_db.as_posix()}?mode=ro&immutable=1', uri=True, timeout=5)
+                try:
+                    row = connection.execute('SELECT thumbnail FROM slot WHERE id = ?', (level_id,)).fetchone()
+                finally:
+                    connection.close()
+                if row and isinstance(row[0], (bytes, bytearray)) and len(row[0]) == 20:
+                    thumbnail = row[0].hex()
+        except Exception:  # a preview is a nicety; never error the page
+            thumbnail = None
+        payload = json.dumps({'thumbnail': thumbnail}).encode()
+        self.send_response(200)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'max-age=86400')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(payload)
 
     def log_message(self, *_args):
         pass
@@ -192,7 +222,7 @@ class Proxy(BaseHTTPRequestHandler):
         parts = urllib.parse.urlsplit(target)
         match = RESOURCE.match(parts.path)
         image = API_IMAGE.match(parts.path)
-        if self.command == 'OPTIONS' and parts.path.startswith('/api/v3/'):
+        if self.command == 'OPTIONS' and (parts.path.startswith('/api/v3/') or parts.path.startswith('/reimagined/')):
             # A browser's preflight, from the LBP3 Reimagined website: reading the API from a page on the internet
             # is allowed (it is read-only to it), including this PC's address (Private Network Access)
             self.send_response(204)
@@ -203,6 +233,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Max-Age', '600')
             self.send_header('Content-Length', '0')
             self.end_headers()
+            return
+        thumb = THUMB.match(parts.path)
+        if thumb and self.command in ('GET', 'HEAD'):
+            self.serve_thumbnail(int(thumb.group(1)))
             return
         if match and self.command in ('GET', 'HEAD'):
             self.archive.ensure(match.group(1))
@@ -245,6 +279,7 @@ def main():
     paths = private_server.Paths(sys.argv[1])
     paths.archive.mkdir(parents=True, exist_ok=True)
     Proxy.archive = Archive(paths.archive, ManifestHashes(paths.refresh))
+    Proxy.dry_db = paths.root / 'archive-db' / 'dry.db'
     Proxy.archive.clean_soon()
 
     def index_server_levels():  # levels imported before the index: added once Refresh answers
